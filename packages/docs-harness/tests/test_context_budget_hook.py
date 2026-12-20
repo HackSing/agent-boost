@@ -18,7 +18,13 @@ from context_budget_hook import (  # noqa: E402
     CONTEXT_HIGH_TOKENS,
     CONTEXT_RESET_TOKENS,
     CONTEXT_WARN_TOKENS,
+    LOOP_COOLDOWN_INVOCATIONS,
+    LOOP_MIN_INVOCATIONS,
+    LOOP_NO_EDIT_INVOCATIONS,
+    LOOP_NO_EDIT_TOOL_CALLS,
+    LOOP_SAME_FILE_READ_THRESHOLD,
     evaluate_pre_invocation,
+    inspect_current_turn_loop,
     read_latest_context_tokens,
 )
 from harness_test_base import ROOT  # noqa: E402
@@ -142,6 +148,107 @@ class ContextBudgetHookRuntimeTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         out = json.loads(proc.stdout)
         self.assertIn("260k", out["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"])
+
+    def test_tool_loop_circuit_breaker_triggers_cools_down_and_ignores_normal_batches(self) -> None:
+        # 1. 正常短批处理读取（invocationNum < LOOP_MIN_INVOCATIONS）直接零开销放行
+        short_batch = self._write_transcript("short_batch.jsonl", [
+            {"type": "USER_INPUT", "content": "查一下几个文件"},
+            {"type": "PLANNER_RESPONSE", "tool_calls": [
+                {"name": "read_file", "args": {"Path": f'"src/mod_{i}.py"'}} for i in range(15)
+            ]},
+        ])
+        self.assertEqual(evaluate_pre_invocation(self._payload(short_batch, invocation_num=2), state_path=self.state_path), {})
+
+        # 2. 单文件反复读取超过阈值时触发熔断提醒，冷却期内静默，超冷却可再提醒 1 次并受上限约束
+        repeat_entries = [{"type": "USER_INPUT", "content": "排查输入框失灵原因"}]
+        for idx in range(LOOP_SAME_FILE_READ_THRESHOLD):
+            repeat_entries.append({
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [{"name": "read_file", "args": {"Path": '"src/desktop/executor.ts"', "StartLine": idx * 50 + 1}}],
+            })
+        repeat_log = self._write_transcript("repeat_reads.jsonl", repeat_entries)
+        stats = inspect_current_turn_loop(repeat_log)
+        self.assertIsNotNone(stats)
+        self.assertEqual(stats["max_same_file_reads"], LOOP_SAME_FILE_READ_THRESHOLD)
+        self.assertEqual(stats["top_read_name"], "executor.ts")
+        self.assertFalse(stats["edited_source"])
+
+        hit1 = evaluate_pre_invocation(self._payload(repeat_log, invocation_num=LOOP_MIN_INVOCATIONS), state_path=self.state_path)
+        self.assertIn("injectSteps", hit1)
+        sys_msg = hit1["injectSteps"][0]["systemMessage"]
+        self.assertIn("循环熔断提醒", sys_msg["systemMessage"])
+        self.assertIn("executor.ts", sys_msg["systemMessage"])
+        self.assertIn("executor.ts", sys_msg["metadata"]["user_markdown"])
+
+        # 冷却期内不刷屏
+        self.assertEqual(
+            evaluate_pre_invocation(self._payload(repeat_log, invocation_num=LOOP_MIN_INVOCATIONS + 3), state_path=self.state_path),
+            {},
+        )
+        # 超过冷却允许第 2 次提醒，之后达每轮上限不再打扰
+        hit2 = evaluate_pre_invocation(
+            self._payload(repeat_log, invocation_num=LOOP_MIN_INVOCATIONS + LOOP_COOLDOWN_INVOCATIONS),
+            state_path=self.state_path,
+        )
+        self.assertIn("injectSteps", hit2)
+        self.assertEqual(
+            evaluate_pre_invocation(
+                self._payload(repeat_log, invocation_num=LOOP_MIN_INVOCATIONS + LOOP_COOLDOWN_INVOCATIONS * 2),
+                state_path=self.state_path,
+            ),
+            {},
+        )
+
+        # 3. 长时间无改码高步数工具循环（仅写 scratch 目录不算改源码）触发熔断，已改源码则放行
+        no_edit_entries = [{"type": "USER_INPUT", "content": "看下日志为何无法输入"}]
+        for idx in range(LOOP_NO_EDIT_INVOCATIONS):
+            no_edit_entries.append({
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {"name": "read_file", "args": {"Path": f'"src/f{idx % 9}.ts"'}},
+                    {"name": "mcp_agy-fast_fast_batch_search", "args": {"pattern": f"sym{idx}"}},
+                ],
+            })
+        no_edit_entries.append({
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "write_file", "args": {"Path": '"/tmp/session/scratch/probe.py"'}}],
+        })
+        no_edit_log = self._write_transcript("no_edit_loop.jsonl", no_edit_entries)
+        loop_state = self.tmp_dir / "loop_state.json"
+        res_no_edit = evaluate_pre_invocation(self._payload(no_edit_log, invocation_num=LOOP_NO_EDIT_INVOCATIONS), state_path=loop_state)
+        self.assertIn("injectSteps", res_no_edit)
+        self.assertGreaterEqual(inspect_current_turn_loop(no_edit_log)["total_tool_calls"], LOOP_NO_EDIT_TOOL_CALLS)
+
+        # 如果已经修改业务源码且单文件未超阈值，24 步不误拦
+        with_edit_log = self._write_transcript("with_edit.jsonl", [
+            *no_edit_entries,
+            {"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "edit_file", "args": {"Path": '"src/app.ts"'}}]},
+        ])
+        self.assertEqual(
+            evaluate_pre_invocation(self._payload(with_edit_log, invocation_num=LOOP_NO_EDIT_INVOCATIONS), state_path=self.tmp_dir / "edit_state.json"),
+            {},
+        )
+
+        # 4. 子智能体日志（无 USER_INPUT）绝不触发循环熔断
+        sub_loop = self._write_transcript("sub_loop.jsonl", [
+            {"type": "SYSTEM_MESSAGE", "content": "subagent"},
+            *repeat_entries[1:],
+        ])
+        self.assertEqual(
+            evaluate_pre_invocation(self._payload(sub_loop, invocation_num=LOOP_MIN_INVOCATIONS), state_path=self.tmp_dir / "sub_state.json"),
+            {},
+        )
+
+        # 5. python -S -X utf8 端到端验证循环熔断输出
+        hook_script = ROOT / "scripts" / "context_budget_hook.py"
+        proc_loop = subprocess.run(
+            [sys.executable, "-S", "-X", "utf8", str(hook_script)],
+            input=json.dumps(self._payload(no_edit_log, invocation_num=LOOP_NO_EDIT_INVOCATIONS)),
+            text=True, encoding="utf-8", capture_output=True, check=False,
+        )
+        self.assertEqual(proc_loop.returncode, 0, proc_loop.stderr)
+        out_loop = json.loads(proc_loop.stdout)
+        self.assertIn("循环熔断提醒", out_loop["injectSteps"][0]["systemMessage"]["systemMessage"])
 
 
 class AntigravityContextHookInstallAndRulesTest(unittest.TestCase):
