@@ -69,26 +69,24 @@ class StopHookLongReplyAndDiagnosticsTest(unittest.TestCase):
         prefix = "[Docs Harness 补查]"
         self.assertTrue(PLAN_CHALLENGE_REASON.startswith(prefix))
         body = PLAN_CHALLENGE_REASON[len(prefix):]
-        self.assertGreaterEqual(len(body), 140)
-        self.assertLessEqual(len(body), 180)
+        self.assertGreaterEqual(len(body), 200)
+        self.assertLessEqual(len(body), 260)
         for token in (
-            "1 轮系统性全链路治本核查",
-            "共因",
-            "唯一状态真源",
-            "首个失效不变量",
-            "一手源码证伪",
-            "沿调用链",
-            "同类入口",
-            "受影响路径",
-            "消费者",
-            "区分实际调用与候选定义",
-            "覆盖或排除依据",
-            "共因层最小修复",
-            "局部特判/假状态/兜底",
-            "原例与同类情形",
-            "待测",
-            "最小实验",
-            "只要方案时不改代码",
+            "请对当前方案做 1 轮系统性全链路治本核查：",
+            "① 查清根因与真源",
+            "状态归属",
+            "直接读一手源码核实",
+            "② 顺着调用链查全",
+            "区分实际执行到的调用和无关定义",
+            "同类入口、上下游路径及调用方",
+            "哪些一并修复、哪些排除及理由",
+            "③ 在根因层做最小修复",
+            "局部特判、假状态和临时兜底",
+            "当前问题与同类场景如何验证",
+            "④ 如实收口并守边界",
+            "已核实无误直接维持方案收口",
+            "未验证项标“待测”并给最小实验",
+            "若原任务只要方案，不要改代码",
         ):
             self.assertIn(token, PLAN_CHALLENGE_REASON)
 

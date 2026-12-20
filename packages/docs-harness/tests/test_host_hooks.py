@@ -563,6 +563,7 @@ class UnifiedStopHookRuntimeTest(unittest.TestCase):
             first = _run_artifact(tag, path_val, summary, prompt, "已完成方案文档，请审阅。")
             self.assertEqual(first.get("decision"), "continue", tag)
             self.assertIn("系统性全链路治本核查", first.get("reason", ""), tag)
+            self.assertIn("① 查清根因与真源", first.get("reason", ""), tag)
             self.assertEqual(_run_artifact(tag, path_val, summary, prompt, "已完成方案文档，请审阅。"), {}, tag)
 
 
