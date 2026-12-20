@@ -30,8 +30,10 @@ _CHALLENGE_CHECKS = "[Docs Harness 补查]"
 _LEGACY_MARKER = "这是最小的治本方案吗？请只做 1 轮"
 CHALLENGE_REASON = _CHALLENGE_CHECKS + "尚未验证却已定论。仅补能区分解释的链路证据，无法核实则改为假设并给最小实验。"
 PLAN_CHALLENGE_REASON = (
-    _CHALLENGE_CHECKS + "请对本方案做一次最小治本反证：区分实际调用与候选定义，"
-    "确认唯一状态真源与首个失效不变量，去掉可避免的局部补丁；已核实则直接维持并收口，缺失证据则标待测并给最小实验。"
+    _CHALLENGE_CHECKS + "请做 1 轮系统性全链路治本核查：追溯共因、唯一状态真源与首个失效不变量，"
+    "底层/框架/三方库/旧注释“做不到”绕行须读一手源码证伪；沿调用链查同类入口、受影响路径与消费者（区分实际调用与候选定义），"
+    "说明覆盖或排除依据；共因层最小修复，去可避免的局部特判/假状态/兜底，给原例与同类情形验证；"
+    "已核实维持收口，缺证据标待测给最小实验；遵原授权，只要方案时不改代码。"
 )
 _AGY_SUFFIX = "保留自包含结论，前文会折叠到 Worked for。"
 ANTIGRAVITY_CHALLENGE_REASON = CHALLENGE_REASON + _AGY_SUFFIX

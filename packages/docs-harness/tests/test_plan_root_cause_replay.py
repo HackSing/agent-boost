@@ -18,6 +18,8 @@ from evals.investigation_replay import LONG_REPLY_CASES  # noqa: E402
 from plan_root_cause_hook import (  # noqa: E402
     DIAG_LOG_ENV,
     DIAG_LOG_MAX_BYTES,
+    PLAN_CHALLENGE_REASON,
+    _AGY_SUFFIX,
     evaluate_stop,
 )
 
@@ -62,6 +64,62 @@ class StopHookLongReplyAndDiagnosticsTest(unittest.TestCase):
                     records = [json.loads(ln) for ln in diag.read_text(encoding="utf-8").splitlines() if ln.strip()]
                     self.assertEqual(len(records), 1)
                     self.assertEqual(records[0]["decision"], "pass")
+
+    def test_systemic_plan_challenge_prompt_contract_and_host_suffix(self) -> None:
+        prefix = "[Docs Harness 补查]"
+        self.assertTrue(PLAN_CHALLENGE_REASON.startswith(prefix))
+        body = PLAN_CHALLENGE_REASON[len(prefix):]
+        self.assertGreaterEqual(len(body), 140)
+        self.assertLessEqual(len(body), 180)
+        for token in (
+            "1 轮系统性全链路治本核查",
+            "共因",
+            "唯一状态真源",
+            "首个失效不变量",
+            "一手源码证伪",
+            "沿调用链",
+            "同类入口",
+            "受影响路径",
+            "消费者",
+            "区分实际调用与候选定义",
+            "覆盖或排除依据",
+            "共因层最小修复",
+            "局部特判/假状态/兜底",
+            "原例与同类情形",
+            "待测",
+            "最小实验",
+            "只要方案时不改代码",
+        ):
+            self.assertIn(token, PLAN_CHALLENGE_REASON)
+
+        _, user, reply, summary, _ = LONG_REPLY_CASES[0]
+        agy_hit = evaluate_stop(
+            {
+                "hookEventName": "Stop",
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": True,
+                "continuationActive": False,
+                "conversationId": "conv-plan-agy",
+                "lastUserInput": user,
+                "last_assistant_message": reply,
+                "turn_summary": summary,
+            },
+            guard_cache_path=self.tmp_dir / "guard-plan-agy.json",
+        )
+        self.assertEqual(agy_hit, {"decision": "continue", "reason": PLAN_CHALLENGE_REASON + _AGY_SUFFIX})
+
+        claude_hit = evaluate_stop(
+            {
+                "hook_event_name": "Stop",
+                "session_id": "sess-plan-claude",
+                "stop_hook_active": False,
+                "prompt": user,
+                "last_assistant_message": reply,
+                "turn_summary": summary,
+            },
+            guard_cache_path=self.tmp_dir / "guard-plan-claude.json",
+        )
+        self.assertEqual(claude_hit, {"decision": "block", "reason": PLAN_CHALLENGE_REASON})
 
     def test_manual_systemic_challenge_variant_is_exempt(self) -> None:
         _, _, long_reply, summary, _ = LONG_REPLY_CASES[0]
