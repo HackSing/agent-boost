@@ -555,16 +555,15 @@ class UnifiedStopHookRuntimeTest(unittest.TestCase):
         for tag, path_val, summary, prompt in non_plans:
             self.assertEqual(_run_artifact(tag, path_val, summary, prompt, "已整理视觉模拟图请查看。" * 8), {}, tag)
 
-        # 2. 仅创建正式方案不构成证据冲突
+        # 2. 正式架构设计 / 方案文档创建且尚未改码，应触发单次治本反证，并在同轮防重后放行
         for tag, path_val, summary, prompt in (
             ("arch", r"C:\u\brain\c4\bidirectional-architecture.md", "全矩阵双向对接开放平台架构设计", "梳理一下对接架构"),
             ("proto_plan", "docs/plans/frontend-prototype-review.md", "前端交互原型与视觉审查方案", "冻结原型与视觉审查方案"),
         ):
-            self.assertEqual(
-                _run_artifact(tag, path_val, summary, prompt, "已完成方案文档，请审阅。"),
-                {},
-                tag,
-            )
+            first = _run_artifact(tag, path_val, summary, prompt, "已完成方案文档，请审阅。")
+            self.assertEqual(first.get("decision"), "continue", tag)
+            self.assertIn("治本反证", first.get("reason", ""), tag)
+            self.assertEqual(_run_artifact(tag, path_val, summary, prompt, "已完成方案文档，请审阅。"), {}, tag)
 
 
 class ProjectInitUpgradeHostHookCliTest(HarnessTestBase):
