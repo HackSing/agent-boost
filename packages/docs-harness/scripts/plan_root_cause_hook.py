@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""跨宿主防治标 Stop Hook：证据缺口定向补查 + 未改码方案/根因单次反证 + 轻量诊断日志。
+"""跨宿主防治标 Stop / PreToolUse 统一钩子：证据缺口补查 + 方案交付前治本复核 + Orca 主对话精细分流。
 
-支持两类协议（自动识别 stdin 字段）：
-1. Antigravity：`continuationActive` + `terminationReason=NO_TOOL_CALL` -> `{"decision": "continue", "reason": ...}`
-2. Claude Code / Codex / Qoder / ZCode / DeepSeek Harness 桥接：`stop_hook_active` -> `{"decision": "block", "reason": ...}`
+支持两类协议（自动识别 stdin 字段与 hook 事件）：
+1. Antigravity：`Stop` -> `{"decision": "continue", "reason": ...}`；`PreToolUse` -> `{"decision": "deny", "reason": ...}`
+2. Claude Code / Codex / Qoder / ZCode / DeepSeek Harness 桥接：`Stop` -> `{"decision": "block", "reason": ...}`；
+   `PreToolUse` -> `{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", ...}}`
 
 任意异常 fail-open 返回 `{}`，避免阻塞正常对话。
 """
@@ -19,6 +20,12 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
+
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+import plan_delivery_gate as _gate  # noqa: E402
 
 MAX_MANUAL_CHALLENGE_CHARS = 40
 LOOP_GUARD_TTL_SECONDS = 600
@@ -109,14 +116,9 @@ MANUAL_CHALLENGE_RE = re.compile(
 )
 ORCA_BOT_DIR_RE = re.compile(r"(^|[\\/])\.orca[\\/]bots([\\/]|$)", re.IGNORECASE)
 ORCA_HOST_PATH_RE = re.compile(r"(^|[\\/])orca[\\/](agy-sessions|claude-agent-view|chat-scratch)([\\/]|$)", re.IGNORECASE)
-PLAN_PATH_RE = re.compile(
-    r"(^|[\\/])(docs[\\/]plans[\\/].+\.(md|json)|brain[\\/][^\\/]+[\\/][^\\/]*plan[^\\/]*\.md|implementation_plan\.md)$",
-    re.IGNORECASE,
-)
 NON_CODE_DRAFT_PATH_RE = re.compile(r"(^|[\\/])\.docs-harness[\\/](inputs|tasks|reports)[\\/]", re.IGNORECASE)
 NON_PLAN_ARTIFACT_NAME_RE = re.compile(r"(mockup|wireframe|prototype|visual[_-]?preview|ui[_-]?preview|walkthrough|screenshot)", re.IGNORECASE)
 NON_PLAN_ARTIFACT_SUMMARY_RE = re.compile(r"(模拟图|效果图|设计图|原型图|视觉.{0,4}预览|交互原型|生图|mockup|wireframe|visual\s+preview)", re.IGNORECASE)
-HARNESS_PLAN_CREATE_RE = re.compile(r"harness\.py\s+plan\s+create\b", re.IGNORECASE)
 USER_REQUEST_BLOCK_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)
 
 
@@ -140,7 +142,7 @@ def _unquote_arg(value: Any) -> Any:
 
 
 def _is_plan_path(path_str: str) -> bool:
-    return bool(path_str and PLAN_PATH_RE.search(path_str))
+    return _gate.is_plan_artifact_path(path_str)
 
 
 def _is_non_code_draft_path(path_str: str) -> bool:
@@ -276,36 +278,43 @@ def _is_non_plan_feedback_artifact(path_str: str, meta: dict[str, Any]) -> bool:
     return bool((basename and NON_PLAN_ARTIFACT_NAME_RE.search(basename)) or (summary and NON_PLAN_ARTIFACT_SUMMARY_RE.search(summary)))
 
 
-def _classify_edit_tool(name: str, args: dict[str, Any]) -> tuple[bool, bool]:
-    if name in ("write_file", "edit_file", "Write", "Edit", "MultiEdit", "NotebookEdit"):
+def _classify_edit_tool(name: str, args: dict[str, Any]) -> tuple[bool, bool, list[str]]:
+    if name in ("write_file", "edit_file", "Write", "Edit", "MultiEdit", "NotebookEdit", "write", "edit", "str_replace_editor"):
         path_val = str(_unquote_arg(args.get("Path", args.get("path", args.get("file_path", "")))) or "")
         meta = _unquote_arg(args.get("ArtifactMetadata"))
         if _is_plan_path(path_val):
-            return (True, False)
+            return (True, False, [path_val])
         if isinstance(meta, dict) and meta.get("RequestFeedback"):
-            return (False, False) if _is_non_plan_feedback_artifact(path_val, meta) else (True, False)
-        return (False, False) if _is_non_code_draft_path(path_val) else (False, True)
+            return (False, False, []) if _is_non_plan_feedback_artifact(path_val, meta) else (True, False, [path_val] if path_val else [])
+        return (False, False, []) if _is_non_code_draft_path(path_val) else (False, True, [])
     if name == "apply_edits":
         edits = _unquote_arg(args.get("edits"))
         if not isinstance(edits, list):
-            return (False, True)
+            return (False, True, [])
         paths = [str(item.get("path", "")) if isinstance(item, dict) else "" for item in edits]
-        return (any(_is_plan_path(p) for p in paths), any(not _is_plan_path(p) and not _is_non_code_draft_path(p) for p in paths))
-    return (False, True)
+        plan_paths = [p for p in paths if _is_plan_path(p)]
+        return (bool(plan_paths), any(not _is_plan_path(p) and not _is_non_code_draft_path(p) for p in paths), plan_paths)
+    if name == "apply_patch":
+        paths = _gate.extract_patch_paths(str(_unquote_arg(args.get("patch", args.get("input", ""))) or ""))
+        if not paths:
+            return (False, True, [])
+        plan_paths = [p for p in paths if _is_plan_path(p)]
+        return (bool(plan_paths), any(not _is_plan_path(p) and not _is_non_code_draft_path(p) for p in paths), plan_paths)
+    return (False, True, [])
 
 
-def _is_plan_create_cmd(cmd: str) -> bool:
-    return bool(HARNESS_PLAN_CREATE_RE.search(cmd)) and "--dry-run" not in cmd
-
-
-def _classify_cmd_tool(args: dict[str, Any]) -> bool:
-    cmd_val = _unquote_arg(args.get("CommandLine", args.get("command", args.get("cmd", ""))))
-    if isinstance(cmd_val, str) and _is_plan_create_cmd(cmd_val):
-        return True
+def _classify_cmd_tool(args: dict[str, Any]) -> tuple[bool, list[str], list[str], bool]:
+    cmds = [v for v in (_unquote_arg(args.get("CommandLine", args.get("command", args.get("cmd", "")))),) if isinstance(v, str) and v.strip()]
     commands = _unquote_arg(args.get("commands"))
-    return isinstance(commands, list) and any(
-        isinstance(e, dict) and _is_plan_create_cmd(str(e.get("command", ""))) for e in commands
-    )
+    if isinstance(commands, list):
+        cmds.extend(str(e.get("command", "")) for e in commands if isinstance(e, dict) and e.get("command"))
+    is_write, is_dispatch, written, read_only = False, False, [], []
+    for cmd in cmds:
+        w, wpaths, rpaths = _gate.extract_shell_plan_writes(cmd)
+        is_write, is_dispatch = is_write or w, is_dispatch or _gate.is_orca_dispatch_command(cmd)
+        written.extend(p for p in wpaths if p not in written)
+        read_only.extend(p for p in rpaths if p not in read_only and p not in written)
+    return (is_write, written, read_only, is_dispatch)
 
 
 def _read_jsonl(transcript_path: str) -> list[dict[str, Any]]:
@@ -338,6 +347,12 @@ def _extract_content_text(content: Any) -> str:
     return ""
 
 
+def _append_unique(target: list[str], items: list[str]) -> None:
+    for item in items:
+        if item and item not in target:
+            target.append(item)
+
+
 def _record_tool_call(name: str, args: dict[str, Any], state: dict[str, Any]) -> None:
     name = FAST_ALIASES.get(name, name)
     if name in QUESTION_TOOLS:
@@ -348,6 +363,9 @@ def _record_tool_call(name: str, args: dict[str, Any], state: dict[str, Any]) ->
         return
     if name == "str_replace_editor" and str(args.get("command", "")).strip() == "view":
         state["inspected_code"] = True
+        p = str(_unquote_arg(args.get("path", args.get("file_path", ""))) or "")
+        if _is_plan_path(p):
+            _append_unique(state.setdefault("read_plan_paths", []), [p])
         return
     if name == "exec":
         raw = str(args.get("input", "") or args.get("code", "") or "")
@@ -355,14 +373,24 @@ def _record_tool_call(name: str, args: dict[str, Any], state: dict[str, Any]) ->
             _record_tool_call(tool, params, state)
         return
     if name in EDIT_TOOLS:
-        is_plan, is_code = _classify_edit_tool(name, args)
+        is_plan, is_code, plan_paths = _classify_edit_tool(name, args)
         state["created_plan"] = state["created_plan"] or is_plan
         state["edited_code"] = state["edited_code"] or is_code
+        _append_unique(state.setdefault("written_plan_paths", []), plan_paths)
         return
     if name in READ_OR_SEARCH_TOOLS:
         state["inspected_code"] = True
-    if name in CMD_TOOLS and _classify_cmd_tool(args):
-        state["created_plan"] = True
+        p = str(_unquote_arg(args.get("Path", args.get("path", args.get("file_path", "")))) or "")
+        if _is_plan_path(p):
+            _append_unique(state.setdefault("read_plan_paths", []), [p])
+    if name in CMD_TOOLS:
+        is_write, wpaths, rpaths, is_dispatch = _classify_cmd_tool(args)
+        if is_write:
+            state["created_plan"] = True
+        _append_unique(state.setdefault("written_plan_paths", []), wpaths)
+        _append_unique(state.setdefault("read_plan_paths", []), rpaths)
+        if is_dispatch:
+            state["dispatched_worker"] = True
 
 
 def _is_codex_system_user_text(text: str) -> bool:
@@ -412,12 +440,10 @@ def _parse_args_dict(raw: Any) -> dict[str, Any]:
     if isinstance(raw, str) and raw.strip():
         try:
             loaded = json.loads(raw)
-            if isinstance(loaded, dict):
-                return loaded
+            return loaded if isinstance(loaded, dict) else {}
         except json.JSONDecodeError:
             return {"input": raw}
     return {}
-
 
 def _extract_turn_summary(entries: list[dict[str, Any]]) -> tuple[str, dict[str, Any]]:
     last_user_idx, user_text = -1, ""
@@ -425,80 +451,56 @@ def _extract_turn_summary(entries: list[dict[str, Any]]) -> tuple[str, dict[str,
         is_human, text = _is_human_turn_entry(entry)
         if is_human:
             last_user_idx, user_text = idx, text
-    turn_entries = entries[last_user_idx + 1 :] if last_user_idx >= 0 else entries
     state: dict[str, Any] = {
-        "created_plan": False, "edited_code": False,
-        "inspected_code": False, "asked_user": False,
-        "already_challenged": False, "last_user_idx": last_user_idx, "final_reply": "",
+        "created_plan": False, "edited_code": False, "inspected_code": False, "asked_user": False,
+        "already_challenged": False, "dispatched_worker": False, "written_plan_paths": [],
+        "read_plan_paths": [], "last_user_idx": last_user_idx, "final_reply": "",
     }
-    for entry in turn_entries:
+    for entry in (entries[last_user_idx + 1 :] if last_user_idx >= 0 else entries):
         etype = entry.get("type")
         if etype == "PLANNER_RESPONSE":
-            text = _extract_content_text(entry.get("content"))
-            if text:
-                state["final_reply"] = text
+            state["final_reply"] = _extract_content_text(entry.get("content")) or state["final_reply"]
             for call in entry.get("tool_calls") or []:
                 if isinstance(call, dict):
                     _record_tool_call(str(call.get("name", "")), call.get("args") or {}, state)
-            continue
-        if etype == "response_item":
+        elif etype == "response_item":
             pl = entry.get("payload") if isinstance(entry.get("payload"), dict) else {}
             ptype = pl.get("type")
             if ptype == "message" and pl.get("role") == "assistant":
-                text = _extract_content_text(pl.get("content"))
-                if text:
-                    state["final_reply"] = text
+                state["final_reply"] = _extract_content_text(pl.get("content")) or state["final_reply"]
             elif ptype in ("function_call", "custom_tool_call"):
-                raw_args = pl.get("arguments") if ptype == "function_call" else pl.get("input")
-                _record_tool_call(str(pl.get("name", "")), _parse_args_dict(raw_args), state)
+                _record_tool_call(str(pl.get("name", "")), _parse_args_dict(pl.get("arguments") if ptype == "function_call" else pl.get("input")), state)
             elif _entry_contains_challenge(entry):
                 state["already_challenged"] = True
-            continue
-        if etype == "assistant/message":
+        elif etype == "assistant/message":
             data = entry.get("data") if isinstance(entry.get("data"), dict) else {}
             msg_obj = data.get("message") if isinstance(data.get("message"), dict) else data
-            text = _extract_content_text(msg_obj.get("content"))
-            if text:
-                state["final_reply"] = text
-            continue
-        if etype == "tool/call":
+            state["final_reply"] = _extract_content_text(msg_obj.get("content")) or state["final_reply"]
+        elif etype == "tool/call":
             data = entry.get("data") if isinstance(entry.get("data"), dict) else {}
             _record_tool_call(str(data.get("name", "")), _parse_args_dict(data.get("arguments")), state)
-            continue
-        msg = entry.get("message") if isinstance(entry.get("message"), dict) else entry
-        if (msg.get("role") or etype) == "assistant":
-            content = msg.get("content")
-            text = _extract_content_text(content)
-            if text:
-                state["final_reply"] = text
-            if isinstance(content, list):
-                for block in content:
+        else:
+            msg = entry.get("message") if isinstance(entry.get("message"), dict) else entry
+            if (msg.get("role") or etype) == "assistant":
+                content = msg.get("content")
+                state["final_reply"] = _extract_content_text(content) or state["final_reply"]
+                for block in (content if isinstance(content, list) else ()):
                     if isinstance(block, dict) and block.get("type") == "tool_use":
-                        inp = block.get("input") if isinstance(block.get("input"), dict) else {}
-                        _record_tool_call(str(block.get("name", "")), inp, state)
-            continue
-        if _entry_contains_challenge(entry):
-            state["already_challenged"] = True
+                        _record_tool_call(str(block.get("name", "")), block.get("input") if isinstance(block.get("input"), dict) else {}, state)
+            elif _entry_contains_challenge(entry):
+                state["already_challenged"] = True
     return (user_text, state)
-
 
 def _guard_cache_path() -> Path:
     return Path(tempfile.gettempdir()) / "docs-harness-stop-hook-guard.json"
 
-
 def _loop_guard_seen(key: str, *, now: float | None = None, cache_path: Path | None = None) -> bool:
-    """进程外单轮防重兜底：防止个别宿主桥接遗漏 stop_hook_active 导致循环。"""
-    ts = time.time() if now is None else now
-    path = cache_path or _guard_cache_path()
-    records: dict[str, float] = {}
+    ts, path, records = time.time() if now is None else now, cache_path or _guard_cache_path(), {}
     if path.is_file():
         try:
             loaded = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
-                records = {
-                    str(k): float(v) for k, v in loaded.items()
-                    if isinstance(v, (int, float)) and ts - float(v) < LOOP_GUARD_TTL_SECONDS
-                }
+                records = {str(k): float(v) for k, v in loaded.items() if isinstance(v, (int, float)) and ts - float(v) < LOOP_GUARD_TTL_SECONDS}
         except (OSError, ValueError, TypeError):
             records = {}
     if key in records:
@@ -512,20 +514,16 @@ def _loop_guard_seen(key: str, *, now: float | None = None, cache_path: Path | N
         pass
     return False
 
-
 def _detect_dialect(payload: dict[str, Any]) -> str:
     return "antigravity" if any(k in payload for k in ("hookEventName", "continuationActive", "terminationReason", "lastUserInput")) else "claude"
 
-
 def _session_key(payload: dict[str, Any], transcript_path: str, fallback_cwd: str = "") -> str:
     return str(payload.get("conversationId") or payload.get("session_id") or transcript_path or payload.get("cwd") or fallback_cwd or "")
-
 
 def _loop_guard_digest(payload: dict[str, Any], transcript_path: str, last_user_idx: int, user_text: str, final_reply: str) -> str:
     session = _session_key(payload, transcript_path)
     turn_sig = f"u{last_user_idx}:{user_text[:120]}" if last_user_idx >= 0 else str(payload.get("turn_id") or user_text[:120] or final_reply[:120])
     return hashlib.sha256(f"{session}|{turn_sig}".encode("utf-8", errors="replace")).hexdigest()[:24]
-
 
 def _default_diag_log_path() -> Path | None:
     override = os.environ.get(DIAG_LOG_ENV, "").strip()
@@ -533,117 +531,165 @@ def _default_diag_log_path() -> Path | None:
         return None
     if override:
         return Path(override)
-    home = Path(os.environ.get("DOCS_HARNESS_HOST_HOME", "").strip() or str(Path.home()))
-    return home / ".docs-harness" / "logs" / "stop-hook.jsonl"
+    return Path(os.environ.get("DOCS_HARNESS_HOST_HOME", "").strip() or str(Path.home())) / ".docs-harness" / "logs" / "stop-hook.jsonl"
 
 
 def _write_diag_log(
     log_path: Path | None, *, dialect: str, termination_reason: str,
     session_key: str, decision: str, reason_code: str, started_perf: float,
 ) -> None:
-    if log_path is None:
-        return
-    try:
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        if log_path.is_file() and log_path.stat().st_size >= DIAG_LOG_MAX_BYTES:
-            os.replace(log_path, log_path.with_name(log_path.name + ".1"))
-        rec = {
-            "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "dialect": dialect,
-            "termination_reason": termination_reason[:40],
-            "session_hash": hashlib.sha256(session_key.encode("utf-8", errors="replace")).hexdigest()[:12] if session_key else "",
-            "decision": decision, "reason_code": reason_code,
-            "duration_ms": round((time.perf_counter() - started_perf) * 1000.0, 2),
-        }
-        with log_path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n")
-    except Exception:
-        pass
+    _gate.write_diag_record(log_path, {
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "dialect": dialect,
+        "termination_reason": termination_reason[:40], "session_hash": _session_hash(session_key),
+        "decision": decision, "reason_code": reason_code, "duration_ms": round((time.perf_counter() - started_perf) * 1000.0, 2),
+    })
+
+def _session_hash(session_key: str) -> str:
+    return hashlib.sha256(session_key.encode("utf-8", errors="replace")).hexdigest()[:12] if session_key else ""
+
+def _turn_sig(payload: dict[str, Any], last_user_idx: int, user_text: str) -> str:
+    turn_id = str(payload.get("turn_id") or "").strip()
+    raw = f"tid:{turn_id}" if turn_id else (f"u{last_user_idx}:{user_text[:120]}" if last_user_idx >= 0 else user_text[:120])
+    return hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()[:24] if raw else ""
+
+def _merge_inline_summary(state: dict[str, Any], payload: dict[str, Any]) -> None:
+    inline = payload.get("turn_summary")
+    if isinstance(inline, dict):
+        for key in ("created_plan", "edited_code", "inspected_code", "asked_user", "already_challenged", "dispatched_worker"):
+            if key in inline:
+                state[key] = bool(state[key] or inline[key])
+        for key in ("written_plan_paths", "read_plan_paths"):
+            if isinstance(inline.get(key), list):
+                _append_unique(state[key], [str(x) for x in inline[key] if isinstance(x, str)])
+    plan_paths = payload.get("plan_paths")
+    if isinstance(plan_paths, dict):
+        for src, dst in (("written", "written_plan_paths"), ("read", "read_plan_paths")):
+            if isinstance(plan_paths.get(src), list):
+                _append_unique(state[dst], [str(x) for x in plan_paths[src] if isinstance(x, str)])
 
 
-def _evaluate_stop_detailed(
-    payload: dict[str, Any], *, guard_cache_path: Path | None = None, fallback_cwd: str = "",
-) -> tuple[dict[str, Any], str, str, str]:
+def _parse_turn_context(payload: dict[str, Any], fallback_cwd: str) -> tuple[str, str, str, list[str], str, dict[str, Any], str]:
     dialect = _detect_dialect(payload)
     transcript_path = str(payload.get("transcriptPath") or payload.get("transcript_path") or "")
-    skey = _session_key(payload, transcript_path, fallback_cwd)
-    if _is_orca_bot_session(payload, fallback_cwd):
-        return ({}, dialect, skey, "orca_bot_exempt")
-    if dialect == "antigravity":
-        if payload.get("terminationReason") != "NO_TOOL_CALL":
-            return ({}, dialect, skey, "termination_not_no_tool_call")
-        if payload.get("fullyIdle") is False or payload.get("continuationActive"):
-            return ({}, dialect, skey, "not_idle_or_continuation")
-    elif payload.get("stop_hook_active"):
-        return ({}, dialect, skey, "stop_hook_active")
-
+    skey, session_paths = _session_key(payload, transcript_path, fallback_cwd), _collect_session_paths(payload, fallback_cwd)
     transcript_user, state = _extract_turn_summary(_read_jsonl(transcript_path))
-    inline_summary = payload.get("turn_summary")
-    if isinstance(inline_summary, dict):
-        for key in ("created_plan", "edited_code", "inspected_code", "asked_user", "already_challenged"):
-            if key in inline_summary:
-                state[key] = bool(state[key] or inline_summary[key])
+    _merge_inline_summary(state, payload)
     user_text = _extract_user_text(str(payload.get("lastUserInput") or payload.get("prompt") or "")) or transcript_user
-    final_reply = state["final_reply"] or str(payload.get("last_assistant_message") or "").strip()
+    return (dialect, transcript_path, skey, session_paths, user_text, state, _turn_sig(payload, state["last_user_idx"], user_text))
 
+def _stop_plan_decision(
+    final_reply: str, state: dict[str, Any], written_paths: list[Path], ref_paths: list[Path], ref_hints: list[str],
+    *, is_orca_bot: bool, attestation_path: Path | None,
+) -> tuple[str, str, list[Path]]:
+    reason, code = _evidence_gap(final_reply, edited_code=state["edited_code"])
+    if reason:
+        return (reason, code, [])
+    cleaned = _QUOTED.sub("", final_reply).strip()
+    is_closeout, is_negated = _is_completed_closeout(cleaned), bool(_NEGATED_EDIT_RE.search(cleaned))
+    if is_orca_bot:
+        return _gate.evaluate_orca_bot_stop(
+            final_reply, state, written_paths, ref_paths, ref_hints, plan_challenge_reason=PLAN_CHALLENGE_REASON,
+            quoted_re=_QUOTED, is_closeout=is_closeout, is_negated=is_negated, attestation_path=attestation_path,
+        )
+    if written_paths and not state["edited_code"]:
+        ver = _gate.verify_plan_paths(written_paths, store_path=attestation_path)
+        if ver["stale"] or ver["unverified"]:
+            if not (is_closeout or is_negated):
+                return (PLAN_CHALLENGE_REASON, "plan_artifact_stale" if ver["stale"] else "plan_artifact_gate", [Path(p) for p in ver["stale"] + ver["unverified"]])
+        elif ver["verified"]:
+            return ("", "verified_plan_artifact", [])
+    reason, code = _plan_proposal_gap(final_reply, state)
+    return (reason, code or "no_trigger", [])
+
+def _evaluate_stop_detailed(
+    payload: dict[str, Any], *, guard_cache_path: Path | None = None,
+    fallback_cwd: str = "", attestation_path: Path | None = None,
+) -> tuple[dict[str, Any], str, str, str]:
+    dialect = _detect_dialect(payload)
+    if dialect == "antigravity" and payload.get("terminationReason") != "NO_TOOL_CALL":
+        tpath = str(payload.get("transcriptPath") or payload.get("transcript_path") or "")
+        return ({}, dialect, _session_key(payload, tpath, fallback_cwd), "termination_not_no_tool_call")
+    dialect, transcript_path, skey, session_paths, user_text, state, tsig = _parse_turn_context(payload, fallback_cwd)
+    shash, is_bot = _session_hash(skey), _is_orca_bot_session(payload, fallback_cwd)
+    final_reply = state["final_reply"] or str(payload.get("last_assistant_message") or "").strip()
+    written_paths, ref_paths, ref_hints = _gate.collect_turn_plan_artifacts(state, user_text, final_reply, session_paths, is_orca_bot=is_bot)
+    all_paths = written_paths + [p for p in ref_paths if p not in written_paths]
+    if dialect == "antigravity" and (payload.get("fullyIdle") is False or payload.get("continuationActive")):
+        if payload.get("continuationActive"):
+            _gate.complete_pending_stop_attestation(shash, tsig, all_paths, attestation_path=attestation_path)
+        return ({}, dialect, skey, "not_idle_or_continuation")
+    if dialect != "antigravity" and payload.get("stop_hook_active"):
+        _gate.complete_pending_stop_attestation(shash, tsig, all_paths, attestation_path=attestation_path)
+        return ({}, dialect, skey, "stop_hook_active")
     if user_text and OPT_OUT_RE.search(user_text):
         return ({}, dialect, skey, "user_opt_out")
     if user_text and len(user_text) <= MAX_MANUAL_CHALLENGE_CHARS and MANUAL_CHALLENGE_RE.search(user_text):
         return ({}, dialect, skey, "manual_challenge")
     if state["already_challenged"]:
+        _gate.complete_pending_stop_attestation(shash, tsig, all_paths, attestation_path=attestation_path)
         return ({}, dialect, skey, "already_challenged")
     if state["asked_user"]:
         return ({}, dialect, skey, "asked_user")
-
-    reason, code = _evidence_gap(final_reply, edited_code=state["edited_code"])
+    reason, code, pending = _stop_plan_decision(
+        final_reply, state, written_paths, ref_paths, ref_hints, is_orca_bot=is_bot, attestation_path=attestation_path,
+    )
     if not reason:
-        reason, code = _plan_proposal_gap(final_reply, state)
-    if not reason:
-        return ({}, dialect, skey, "no_trigger")
-    digest = _loop_guard_digest(payload, transcript_path, state["last_user_idx"], user_text, final_reply)
-    if _loop_guard_seen(digest, cache_path=guard_cache_path):
+        return ({}, dialect, skey, code)
+    if _loop_guard_seen(_loop_guard_digest(payload, transcript_path, state["last_user_idx"], user_text, final_reply), cache_path=guard_cache_path):
         return ({}, dialect, skey, "duplicate_guard")
+    if pending or written_paths:
+        _gate.record_pending_challenge(shash, tsig, pending or written_paths, event="Stop", store_path=attestation_path)
     if dialect == "antigravity":
-        if not _is_orca_host(payload, transcript_path, fallback_cwd):
-            reason += _AGY_SUFFIX
-        return ({"decision": "continue", "reason": reason}, dialect, skey, code)
+        return ({"decision": "continue", "reason": reason + ("" if _is_orca_host(payload, transcript_path, fallback_cwd) else _AGY_SUFFIX)}, dialect, skey, code)
     return ({"decision": "block", "reason": reason}, dialect, skey, code)
 
+def _evaluate_pre_tool_detailed(
+    payload: dict[str, Any], *, fallback_cwd: str = "", attestation_path: Path | None = None,
+) -> tuple[dict[str, Any], str, str, str]:
+    dialect, _, skey, session_paths, user_text, state, tsig = _parse_turn_context(payload, fallback_cwd)
+    result, code = _gate.evaluate_pre_tool_use(
+        payload, dialect=dialect, session_key=skey, turn_sig=tsig, session_paths=session_paths, state=state,
+        user_text=user_text, plan_challenge_reason=PLAN_CHALLENGE_REASON, opt_out_re=OPT_OUT_RE, quoted_re=_QUOTED, attestation_path=attestation_path,
+    )
+    return (result, dialect, skey, code)
 
-def evaluate_stop(
-    payload: dict[str, Any],
-    *,
-    guard_cache_path: Path | None = None,
-    fallback_cwd: str = "",
-    diag_log_path: Path | None = None,
+def evaluate_pre_tool_use(
+    payload: dict[str, Any], *, fallback_cwd: str = "", attestation_path: Path | None = None, diag_log_path: Path | None = None,
 ) -> dict[str, Any]:
-    """根据 Stop 钩子 stdin 载荷决定放行 `{}` 或打回 1 轮反证。"""
     started = time.perf_counter()
-    result, dialect, skey, code = _evaluate_stop_detailed(payload, guard_cache_path=guard_cache_path, fallback_cwd=fallback_cwd)
+    result, dialect, skey, code = _evaluate_pre_tool_detailed(payload, fallback_cwd=fallback_cwd, attestation_path=attestation_path)
     if diag_log_path is not None:
-        _write_diag_log(
-            diag_log_path, dialect=dialect, termination_reason=str(payload.get("terminationReason") or ""),
-            session_key=skey, decision=str(result.get("decision") or "pass"), reason_code=code, started_perf=started,
-        )
+        _gate.write_pre_tool_diag_log(diag_log_path, event="PreToolUse", dialect=dialect, session_key=skey, decision="deny" if result else "pass", reason_code=code, started_perf=started)
     return result
 
+def evaluate_stop(
+    payload: dict[str, Any], *, guard_cache_path: Path | None = None,
+    fallback_cwd: str = "", diag_log_path: Path | None = None, attestation_path: Path | None = None,
+) -> dict[str, Any]:
+    started = time.perf_counter()
+    result, dialect, skey, code = _evaluate_stop_detailed(payload, guard_cache_path=guard_cache_path, fallback_cwd=fallback_cwd, attestation_path=attestation_path)
+    if diag_log_path is not None:
+        _write_diag_log(diag_log_path, dialect=dialect, termination_reason=str(payload.get("terminationReason") or ""), session_key=skey, decision=str(result.get("decision") or "pass"), reason_code=code, started_perf=started)
+    return result
 
 def main() -> int:
-    started = time.perf_counter()
-    dialect, term, skey, code = "unknown", "", "", "invalid_payload"
+    started, dialect, term, skey, code, is_pre, result = time.perf_counter(), "unknown", "", "", "invalid_payload", False, {}
     try:
         raw = sys.stdin.read()
         payload = json.loads(raw) if raw.strip() else {}
         if isinstance(payload, dict):
-            term = str(payload.get("terminationReason") or "")
-            result, dialect, skey, code = _evaluate_stop_detailed(payload, fallback_cwd=os.getcwd())
-        else:
-            result = {}
+            is_pre = payload.get("hook_event_name") == "PreToolUse" or payload.get("hookEventName") == "PreToolUse"
+            if is_pre:
+                result, dialect, skey, code = _evaluate_pre_tool_detailed(payload, fallback_cwd=os.getcwd())
+            else:
+                term = str(payload.get("terminationReason") or "")
+                result, dialect, skey, code = _evaluate_stop_detailed(payload, fallback_cwd=os.getcwd())
     except Exception:
         result, code = {}, "runtime_error"
-    _write_diag_log(
-        _default_diag_log_path(), dialect=dialect, termination_reason=term,
-        session_key=skey, decision=str(result.get("decision") or "pass"), reason_code=code, started_perf=started,
-    )
+    if is_pre:
+        _gate.write_pre_tool_diag_log(_gate.default_pre_tool_log_path(), event="PreToolUse", dialect=dialect, session_key=skey, decision="deny" if result else "pass", reason_code=code, started_perf=started)
+    else:
+        _write_diag_log(_default_diag_log_path(), dialect=dialect, termination_reason=term, session_key=skey, decision=str(result.get("decision") or "pass"), reason_code=code, started_perf=started)
     sys.stdout.write(json.dumps(result, ensure_ascii=False))
     return 0
 

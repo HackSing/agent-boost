@@ -20,6 +20,11 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from host_hook_targets import (
+    ANTIGRAVITY_PRE_TOOL_MATCHER,
+    CLAUDE_PRE_TOOL_MATCHER,
+    CODEX_PRE_TOOL_MATCHER,
+    DELIVERY_GATE_SCRIPT_NAME,
+    codex_event_handler,
     dsh_plugin_script_path,
     ensure_dsh_plugin_script,
     is_dsh_native_configured,
@@ -74,6 +79,10 @@ def resolve_home_dir(
 
 def canonical_hook_script_path(home: Path) -> Path:
     return home / ".docs-harness" / "hooks" / HOOK_SCRIPT_NAME
+
+
+def canonical_delivery_gate_script_path(home: Path) -> Path:
+    return home / ".docs-harness" / "hooks" / DELIVERY_GATE_SCRIPT_NAME
 
 
 def canonical_context_hook_script_path(home: Path) -> Path:
@@ -270,7 +279,12 @@ def _write_antigravity_config(
     modified = False
     existing_stop = data.get(HOOK_ENTRY_ID)
     if cmd and not (isinstance(existing_stop, dict) and existing_stop.get("enabled") is False):
-        desired_stop = {"enabled": True, "Stop": [{"type": "command", "command": cmd, "timeout": HOOK_TIMEOUT_SECONDS}]}
+        handler = {"type": "command", "command": cmd, "timeout": HOOK_TIMEOUT_SECONDS}
+        desired_stop = {
+            "enabled": True,
+            "Stop": [handler],
+            "PreToolUse": [{"matcher": ANTIGRAVITY_PRE_TOOL_MATCHER, "hooks": [handler]}],
+        }
         if data.get(HOOK_ENTRY_ID) != desired_stop:
             data[HOOK_ENTRY_ID] = desired_stop
             modified = True
@@ -294,8 +308,9 @@ def _read_hook_settings(path: Path, *, zcode: bool = False) -> dict[str, Any]:
         events = events.get(field, {})
         if not isinstance(events, dict):
             raise HostHookError(f"配置字段 {field} 必须是对象：{path}", code="host_hook_invalid_config")
-    if not isinstance(events.get("Stop", []), list):
-        raise HostHookError(f"配置字段 Stop 必须是数组：{path}", code="host_hook_invalid_config")
+    for ev in ("Stop", "PreToolUse"):
+        if not isinstance(events.get(ev, []), list):
+            raise HostHookError(f"配置字段 {ev} 必须是数组：{path}", code="host_hook_invalid_config")
     return data
 
 
@@ -304,19 +319,24 @@ def _write_claude_family_config(
     cmd: str,
     *,
     include_matcher: bool,
+    pre_tool_matcher: str | None = None,
 ) -> tuple[list[str], list[str]]:
-    entry: dict[str, Any] = {
-        "hooks": [{"type": "command", "command": cmd, "timeout": HOOK_TIMEOUT_SECONDS}],
-    }
-    if include_matcher:
-        entry = {"matcher": "", **entry}
+    handler = {"type": "command", "command": cmd, "timeout": HOOK_TIMEOUT_SECONDS}
+    stop_entry: dict[str, Any] = {"matcher": "", "hooks": [handler]} if include_matcher else {"hooks": [handler]}
     changed: list[str] = []
     for path in paths:
         data = _read_hook_settings(path)
         hooks_obj = data.setdefault("hooks", {})
-        merged, updated, _ = _merge_stop_list(hooks_obj.get("Stop"), entry)
+        merged, updated, _ = _merge_stop_list(hooks_obj.get("Stop"), stop_entry)
         if updated:
             hooks_obj["Stop"] = merged
+        if pre_tool_matcher is not None:
+            pre_entry = {"matcher": pre_tool_matcher, "hooks": [handler]}
+            pre_merged, pre_updated, _ = _merge_stop_list(hooks_obj.get("PreToolUse"), pre_entry)
+            if pre_updated:
+                hooks_obj["PreToolUse"] = pre_merged
+                updated = True
+        if updated:
             data["hooks"] = hooks_obj
             atomic_write_json(path, data)
             changed.append(str(path))
@@ -324,40 +344,18 @@ def _write_claude_family_config(
 
 
 def _codex_stop(groups: Any, cmd: str) -> tuple[int, int, dict[str, Any]]:
-    if not isinstance(groups, list):
-        raise ValueError("Stop 必须是数组")
-    found = None
-    for i, group in enumerate(groups):
-        if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
-            raise ValueError("Stop 组缺少 hooks 数组")
-        for j, handler in enumerate(group["hooks"]):
-            if not isinstance(handler, dict) or not isinstance(handler.get("type"), str):
-                raise ValueError("无效 Stop handler")
-            actual = handler.get("command")
-            if handler["type"] == "command" and (not isinstance(actual, str) or not actual.strip()):
-                raise ValueError("缺少 Stop 命令")
-            if not isinstance(actual, str) or not _contains_marker(actual):
-                continue
-            # 旧版对带空格的普通路径用双引号，保留原命令并按原文计算哈希。
-            allowed = {cmd}
-            if cmd.startswith("python3 '") and re.fullmatch(r"[\w ./:-]+", cmd[9:-1]):
-                allowed.add(f'python3 "{cmd[9:-1]}"')
-            if found or actual not in allowed or handler["type"] != "command":
-                raise ValueError("重复或非标准的 Docs Harness Stop 命令，无法安全授权")
-            if set(group) - {"hooks", "matcher"} or group.get("matcher", "") != "":
-                raise ValueError("无法验证 Stop matcher 或组属性")
-            if set(handler) - {"type", "command", "timeout", "statusMessage", "async"}:
-                raise ValueError("无法验证 Stop 命令属性")
-            if handler.get("async", False) is not False or not isinstance(handler.get("statusMessage", ""), str):
-                raise ValueError("无法验证 Stop 异步或状态配置")
-            timeout = handler.get("timeout", CODEX_DEFAULT_TIMEOUT)
-            if type(timeout) is not int or timeout <= 0:
-                raise ValueError("无法验证 Stop 超时配置")
-            found = (i, j, handler)
-    if found:
-        return found
-    entry = {"type": "command", "command": cmd, "timeout": HOOK_TIMEOUT_SECONDS}
-    return len(groups), 0, entry
+    i, j, handler, _ = codex_event_handler(
+        groups, cmd, event_name="Stop", expected_matcher="",
+        default_timeout=CODEX_DEFAULT_TIMEOUT, hook_timeout=HOOK_TIMEOUT_SECONDS, contains_marker=_contains_marker,
+    )
+    return (i, j, handler)
+
+
+def _codex_pre_tool(groups: Any, cmd: str) -> tuple[int, int, dict[str, Any], str | None]:
+    return codex_event_handler(
+        groups, cmd, event_name="PreToolUse", expected_matcher=CODEX_PRE_TOOL_MATCHER,
+        default_timeout=CODEX_DEFAULT_TIMEOUT, hook_timeout=HOOK_TIMEOUT_SECONDS, contains_marker=_contains_marker,
+    )
 
 
 def _write_codex_config(
@@ -373,19 +371,34 @@ def _write_codex_config(
         hooks = data.setdefault("hooks", {})
         if not isinstance(hooks, dict):
             raise ValueError("hooks 必须是对象")
-        groups = hooks.setdefault("Stop", [])
-        i, j, handler = _codex_stop(groups, cmd)
-        if i == len(groups) and not preview:
-            groups.append({"matcher": "", "hooks": [handler]})
+        stop_groups = hooks.setdefault("Stop", [])
+        si, sj, shandler, smatcher = codex_event_handler(
+            stop_groups, cmd, event_name="Stop", expected_matcher="",
+            default_timeout=CODEX_DEFAULT_TIMEOUT, hook_timeout=HOOK_TIMEOUT_SECONDS, contains_marker=_contains_marker,
+        )
+        pre_groups = hooks.setdefault("PreToolUse", [])
+        pi, pj, phandler, pmatcher = _codex_pre_tool(pre_groups, cmd)
+        hooks_modified = False
+        if si == len(stop_groups):
+            stop_groups.append({"matcher": "", "hooks": [shandler]})
+            hooks_modified = True
+        if pi == len(pre_groups):
+            pre_groups.append({"matcher": CODEX_PRE_TOOL_MATCHER, "hooks": [phandler]})
+            hooks_modified = True
+        if hooks_modified and not preview:
             atomic_write_json(hooks_path, data)
             changed.append(str(hooks_path))
-        toml_path, trust_updated = sync_codex_hook_trust(
-            home, hooks_path, "stop", i, j, handler["command"], timeout=handler.get("timeout", CODEX_DEFAULT_TIMEOUT),
-            status_message=handler.get("statusMessage"), is_windows=is_windows, preview=preview,
+        toml_path, stop_trust = sync_codex_hook_trust(
+            home, hooks_path, "stop", si, sj, shandler["command"], timeout=shandler.get("timeout", CODEX_DEFAULT_TIMEOUT),
+            status_message=shandler.get("statusMessage"), matcher=smatcher, is_windows=is_windows, preview=preview,
+        )
+        _, pre_trust = sync_codex_hook_trust(
+            home, hooks_path, "pre_tool_use", pi, pj, phandler["command"], timeout=phandler.get("timeout", CODEX_DEFAULT_TIMEOUT),
+            status_message=phandler.get("statusMessage"), matcher=pmatcher, is_windows=is_windows, preview=preview,
         )
     except (ValueError, OSError) as exc:
         raise HostHookError(f"无法安全配置 Codex：{exc}", code="host_hook_invalid_config") from exc
-    if trust_updated:
+    if stop_trust or pre_trust:
         changed.append(toml_path)
     return ([str(hooks_path), toml_path], changed)
 
@@ -491,7 +504,8 @@ def install_host_hook(
     home = resolve_home_dir(home_dir, environ)
     cmd = _checked_hook_command(host, home, is_windows)
     script_path, script_changed = _ensure_hook_script(source_root, home)
-    extra_changed: list[str] = []
+    gate_script, gate_changed = _ensure_hook_script(source_root, home, DELIVERY_GATE_SCRIPT_NAME)
+    extra_changed: list[str] = [str(gate_script)] if gate_changed else []
     if host == "antigravity":
         ctx_script, ctx_changed = _ensure_hook_script(source_root, home, CONTEXT_HOOK_SCRIPT_NAME)
         if ctx_changed:
@@ -499,7 +513,9 @@ def install_host_hook(
         ctx_cmd = _hook_command_string(ctx_script, is_windows=is_windows, no_site=True)
         cfg_paths, cfg_changed = _write_antigravity_config(home, cmd, ctx_cmd)
     elif host == "claude-code":
-        cfg_paths, cfg_changed = _write_claude_family_config(_host_config_paths(host, home), cmd, include_matcher=False)
+        cfg_paths, cfg_changed = _write_claude_family_config(
+            _host_config_paths(host, home), cmd, include_matcher=False, pre_tool_matcher=CLAUDE_PRE_TOOL_MATCHER,
+        )
     elif host == "codex":
         cfg_paths, cfg_changed = _write_codex_config(home, cmd, is_windows=is_windows)
     elif host == "qoder":
@@ -543,7 +559,9 @@ def inspect_host_hooks(
     if "antigravity" in configured or "antigravity" in detected or selected_host == "antigravity" or active == "antigravity":
         result["plugins"] = inspect_host_plugins("antigravity", home)
     if selected_host in HOST_IDS:
-        extra_scripts = [str(canonical_context_hook_script_path(home))] if selected_host == "antigravity" else []
+        extra_scripts = [str(canonical_delivery_gate_script_path(home))]
+        if selected_host == "antigravity":
+            extra_scripts.append(str(canonical_context_hook_script_path(home)))
         result["planned_files"] = [
             str(canonical_hook_script_path(home)),
             *extra_scripts,

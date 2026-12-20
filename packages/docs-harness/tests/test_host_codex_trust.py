@@ -13,8 +13,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from host_hook_targets import _simple_config, codex_command_hook_hash  # noqa: E402
-from host_hooks import HostHookError, canonical_hook_script_path, install_host_hook  # noqa: E402
+from host_hook_targets import CODEX_PRE_TOOL_MATCHER, _simple_config, codex_command_hook_hash  # noqa: E402
+from host_hooks import HostHookError, canonical_delivery_gate_script_path, canonical_hook_script_path, install_host_hook  # noqa: E402
 
 
 class CodexTrustTest(unittest.TestCase):
@@ -68,8 +68,13 @@ class CodexTrustTest(unittest.TestCase):
             before = original if enabled else original.replace(b"=true", b"=false")
             toml.write_bytes(before)
             install_host_hook("codex", ROOT, home_dir=home)
-            self.assertEqual(toml.read_bytes(), before.replace(b"'old'", b"'" + digest.encode() + b"'") if enabled else before)
-            self.assertEqual(path.read_text(), json.dumps(data))
+            actual_bytes = toml.read_bytes()
+            expected_prefix = before.replace(b"'old'", b"'" + digest.encode() + b"'") if enabled else before
+            self.assertTrue(actual_bytes.startswith(expected_prefix))
+            self.assertIn(b':pre_tool_use:0:0"]', actual_bytes)
+            updated_data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(updated_data["hooks"]["Stop"], data["hooks"]["Stop"])
+            self.assertEqual(len(updated_data["hooks"]["PreToolUse"]), 1)
             self.assertEqual(install_host_hook("codex", ROOT, home_dir=home)["changed"], [])
 
     def test_old_quoted_command_missing_hash_and_third_party_first(self) -> None:
@@ -87,8 +92,16 @@ class CodexTrustTest(unittest.TestCase):
         toml.write_text(before)
         install_host_hook("codex", ROOT, home_dir=home, is_windows=False)
         digest = codex_command_hook_hash("stop", cmd, timeout=600)
-        self.assertEqual(toml.read_text(), before.replace("# stop\n", f'# stop\ntrusted_hash = "{digest}"\n'))
-        self.assertEqual(json.loads(path.read_text()), data)
+        toml_text = toml.read_text()
+        self.assertTrue(toml_text.startswith(before.replace("# stop\n", f'# stop\ntrusted_hash = "{digest}"\n')))
+        pre_cmd = f"python3 '{canonical_hook_script_path(home).as_posix()}'"
+        pre_digest = codex_command_hook_hash("pre_tool_use", pre_cmd, timeout=10, matcher=CODEX_PRE_TOOL_MATCHER)
+        self.assertIn(f':pre_tool_use:0:0"]', toml_text)
+        self.assertIn(pre_digest, toml_text)
+        updated = json.loads(path.read_text())
+        self.assertEqual(updated["hooks"]["Stop"], data["hooks"]["Stop"])
+        self.assertEqual(updated["hooks"]["PreToolUse"][0]["matcher"], CODEX_PRE_TOOL_MATCHER)
+        self.assertTrue(canonical_delivery_gate_script_path(home).is_file())
 
     def test_codex_both_install_orders_preserve_external_state(self) -> None:
         for external_first in (False, True):

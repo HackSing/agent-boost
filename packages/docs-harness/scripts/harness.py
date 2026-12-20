@@ -216,6 +216,7 @@ MANAGED_MODULE_RELATIVE_FILES = (
     "host_plugins.py",
     "host_rules.py",
     "plan_root_cause_hook.py",
+    "plan_delivery_gate.py",
     "dsh_root_cause_plugin.mjs",
     "context_budget_hook.py",
     "agent_prompt.md",

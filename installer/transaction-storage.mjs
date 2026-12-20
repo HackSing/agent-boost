@@ -25,7 +25,12 @@ const dedicated = {
       .map(p => '.gemini/config/rules/docs-harness-' + p + '.md')
   ]
 }
-const scripts = ['.docs-harness/hooks/plan_root_cause_hook.py', '.docs-harness/hooks/context_budget_hook.py']
+const sharedScripts = [
+  '.docs-harness/hooks/plan_root_cause_hook.py',
+  '.docs-harness/hooks/plan_delivery_gate.py',
+]
+const contextScript = '.docs-harness/hooks/context_budget_hook.py'
+const scripts = [...sharedScripts, contextScript]
 export const hosts = Object.keys(common)
 export function supports(host, module) {
   if (!hosts.includes(host)) return false
@@ -47,7 +52,7 @@ export function shared(host, module, p) {
     return true
   }
   check((dedicated[host]?.includes(p) && (p.includes('docs-harness') ? 'docs' : 'fast') === module)
-    || (module === 'docs' && (p === scripts[0] && host !== 'pi' || p === scripts[1] && host === 'antigravity')), 'unsafe plan path')
+    || (module === 'docs' && ((sharedScripts.includes(p) && host !== 'pi') || (p === contextScript && host === 'antigravity'))), 'unsafe plan path')
   return false
 }
 

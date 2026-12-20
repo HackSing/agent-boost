@@ -165,9 +165,13 @@ class Coexist(unittest.TestCase):
         self.assertEqual(len(hooks["Stop"]), 2)
         stop = hooks["Stop"][1]["hooks"]
         self.assertEqual(len(stop), 1)
+        self.assertEqual(len(hooks["PreToolUse"]), 1)
         script = self.home / ".docs-harness/hooks/plan_root_cause_hook.py"
+        gate_script = self.home / ".docs-harness/hooks/plan_delivery_gate.py"
         self.assertTrue(script.is_file())
+        self.assertTrue(gate_script.is_file())
         self.assertIn(str(script), stop[0]["command"])
+        self.assertIn(str(script), hooks["PreToolUse"][0]["hooks"][0]["command"])
         self.assertEqual(len(hooks["SessionStart"]), 1 + installed)
         if installed:
             entries = hooks["SessionStart"][1]["hooks"]
@@ -180,6 +184,7 @@ class Coexist(unittest.TestCase):
             states = cfg["hooks"]["state"]
             self.assertIs(states[f"{self.hooks}:session_start:0:0"]["enabled"], False)
             self.assertTrue(states[f"{self.hooks}:stop:1:0"]["trusted_hash"])
+            self.assertTrue(states[f"{self.hooks}:pre_tool_use:0:0"]["trusted_hash"])
             key = f"{self.hooks}:session_start:1:0"
             self.assertEqual(key in states, installed)
             if installed:
@@ -229,9 +234,9 @@ class Coexist(unittest.TestCase):
         actual_config = tomllib.loads(config.read_text()) if host == "codex" else read(config)
         self.assertEqual(actual_config, expected_config)
         # Only the two structured files may be reformatted. Compare all other bytes.
-        script = ".docs-harness/hooks/plan_root_cause_hook.py"
-        initial[script] = before[script]
-        self.assertEqual(before[script], (CONTROLLER.parent / Path(script).name).read_bytes())
+        for script in (".docs-harness/hooks/plan_root_cause_hook.py", ".docs-harness/hooks/plan_delivery_gate.py"):
+            initial[script] = before[script]
+            self.assertEqual(before[script], (CONTROLLER.parent / Path(script).name).read_bytes())
         actual = snapshot(self.home)
         for path in (self.hooks, config):
             key = str(path.relative_to(self.home))

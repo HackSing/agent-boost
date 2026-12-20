@@ -17,6 +17,51 @@ DSH_PLUGIN_ENTRY_ID = "docs-harness-stop-hook"
 DSH_PLUGIN_SOURCE_NAME = "dsh_root_cause_plugin.mjs"
 DSH_PLUGIN_REL_NAME = "./docs-harness/stop-hook-plugin.mjs"
 DSH_PLUGIN_TIMEOUT_MS = 10_000
+DELIVERY_GATE_SCRIPT_NAME = "plan_delivery_gate.py"
+CODEX_PRE_TOOL_MATCHER = "Bash|exec_command|shell|shell_command|exec"
+CLAUDE_PRE_TOOL_MATCHER = "Bash"
+ANTIGRAVITY_PRE_TOOL_MATCHER = "run_command"
+
+
+def codex_event_handler(
+    groups: Any, cmd: str, *, event_name: str, expected_matcher: str,
+    default_timeout: int, hook_timeout: int, contains_marker: Any,
+) -> tuple[int, int, dict[str, Any], str | None]:
+    """校验或准备 Codex Stop/PreToolUse 受管处理器，返回 (group_idx, handler_idx, handler, hash_matcher)。"""
+    if not isinstance(groups, list):
+        raise ValueError(f"{event_name} 必须是数组")
+    found = None
+    for i, group in enumerate(groups):
+        if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
+            raise ValueError(f"{event_name} 组缺少 hooks 数组")
+        for j, handler in enumerate(group["hooks"]):
+            if not isinstance(handler, dict) or not isinstance(handler.get("type"), str):
+                raise ValueError(f"无效 {event_name} handler")
+            actual = handler.get("command")
+            if handler["type"] == "command" and (not isinstance(actual, str) or not actual.strip()):
+                raise ValueError(f"缺少 {event_name} 命令")
+            if not isinstance(actual, str) or not contains_marker(actual):
+                continue
+            allowed = {cmd}
+            if cmd.startswith("python3 '") and re.fullmatch(r"[\w ./:-]+", cmd[9:-1]):
+                allowed.add(f'python3 "{cmd[9:-1]}"')
+            if found or actual not in allowed or handler["type"] != "command":
+                raise ValueError(f"重复或非标准的 Docs Harness {event_name} 命令，无法安全授权")
+            if set(group) - {"hooks", "matcher"} or group.get("matcher", "") != expected_matcher:
+                raise ValueError(f"无法验证 {event_name} matcher 或组属性")
+            if set(handler) - {"type", "command", "timeout", "statusMessage", "async"}:
+                raise ValueError(f"无法验证 {event_name} 命令属性")
+            if handler.get("async", False) is not False or not isinstance(handler.get("statusMessage", ""), str):
+                raise ValueError(f"无法验证 {event_name} 异步或状态配置")
+            timeout = handler.get("timeout", default_timeout)
+            if type(timeout) is not int or timeout <= 0:
+                raise ValueError(f"无法验证 {event_name} 超时配置")
+            hash_matcher = None if event_name == "Stop" else group.get("matcher")
+            found = (i, j, handler, hash_matcher)
+    if found:
+        return found
+    entry = {"type": "command", "command": cmd, "timeout": hook_timeout}
+    return len(groups), 0, entry, (None if event_name == "Stop" else expected_matcher)
 
 
 def dsh_plugin_script_path(home: Path) -> Path:
@@ -195,13 +240,16 @@ def sync_codex_hook_trust(
     timeout: int = 10,
     is_windows: bool | None = None,
     status_message: str | None = None,
+    matcher: str | None = None,
     preview: bool = False,
 ) -> tuple[str, bool]:
     """将 Codex 钩子信任哈希幂等写入 `~/.codex/config.toml` 的 `[hooks.state.*]`。"""
     win = (os.name == "nt") if is_windows is None else is_windows
     config_path = home / ".codex" / "config.toml"
     existing = config_path.read_bytes().decode("utf-8") if config_path.is_file() else ""
-    digest = codex_command_hook_hash(event_label, command, timeout=timeout, status_message=status_message)
+    digest = codex_command_hook_hash(
+        event_label, command, timeout=timeout, status_message=status_message, matcher=matcher,
+    )
     updated = existing
     changed = False
     keys = _codex_state_keys(hooks_path, event_label, group_index, handler_index, is_windows=win)

@@ -389,7 +389,7 @@ class StopHookDecisionProposalTest(unittest.TestCase):
         self.assertTrue(state["inspected_code"])
         self.assertFalse(state["edited_code"])
 
-    def test_dsh_native_plugin_steers_once_and_exempts_orca_bot(self) -> None:
+    def test_dsh_native_plugin_steers_once_and_gates_orca_bot_plan_vs_dispatch(self) -> None:
         node = shutil.which("node")
         if not node:
             self.skipTest("node not available")
@@ -400,9 +400,10 @@ class StopHookDecisionProposalTest(unittest.TestCase):
             f"const missing = {json.dumps(str(self.tmp_dir / 'missing'))};\n"
             f"const bot = {json.dumps(str(self.tmp_dir / '.orca' / 'bots' / 'test'))};\n"
             f"import {{ apply }} from {json.dumps(plugin_url)};\n"
-            "let listener;\n"
-            "const ctx = { on: (_ev, fn) => { listener = fn; }, effect: (fn) => fn() };\n"
+            "const listeners = {};\n"
+            "const ctx = { on: (ev, fn) => { listeners[ev] = fn; }, effect: (fn) => fn() };\n"
             f"apply(ctx, {{ hookScript: {json.dumps(hook_script)}, timeoutMs: 8000 }});\n"
+            "const listener = listeners['agent/turn-stopping'];\n"
             "const steered = [];\n"
             "const baseReply = '尚未验证，却断定需要改底层。修复方案：直接修改状态所有者层，移除上层假状态与多余补丁。' + '说明详情。'.repeat(40);\n"
             "const makeAgent = (cwd, events) => ({\n"
@@ -417,13 +418,18 @@ class StopHookDecisionProposalTest(unittest.TestCase):
             "await listener({ agent: makeAgent(project, events), turn: 1 });\n"
             "events.push({ type: 'user/message', data: { source: { kind: 'plugin', plugin: 'docs-harness-stop-hook' }, content: [{ type: 'text', text: steered[0]?.msg?.content?.[0]?.text || '' }] } });\n"
             "await listener({ agent: makeAgent(project, events), turn: 1 });\n"
-            "await listener({ agent: makeAgent(bot, events.slice(0, 3)), turn: 2 });\n"
+            "const botDispatch = [\n"
+            "  { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '派个助手查一下' }] } },\n"
+            "  { type: 'tool/call', data: { name: 'bash', arguments: JSON.stringify({ command: 'orca orchestration worker-start --spec \"check\"' }) } },\n"
+            "  { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '已派发工作助手排查并起草方案，完成后向你汇总。' }] } } },\n"
+            "];\n"
+            "await listener({ agent: makeAgent(bot, botDispatch), turn: 2 });\n"
             "await listener({ agent: makeAgent(missing, events.slice(0, 3)), turn: 3 });\n"
             "const edited = [events[0], { type: 'tool/call', data: { name: 'edit', arguments: { path: 'a.ts' } } }, { type: 'assistant/message', data: { content: '只改标签拼写。' } }];\n"
             "await listener({ agent: makeAgent(project, edited), turn: 4 });\n"
             "edited[2] = { type: 'assistant/message', data: { content: '已提交，未核实，却必须加特判。' } };\n"
             "await listener({ agent: makeAgent(project, edited), turn: 5 });\n"
-            "console.log(JSON.stringify({ paths: steered.map(s => s.cwd), count: steered.length, plugin: steered[0]?.msg?.source?.plugin, text: steered[0]?.msg?.content?.[0]?.text || '' }));\n"
+            "console.log(JSON.stringify({ paths: steered.map(s => s.cwd), count: steered.length, plugin: steered[0]?.msg?.source?.plugin, text: steered[0]?.msg?.content?.[0]?.text || '', hasPreExec: typeof listeners['tools/pre-execute'] === 'function' }));\n"
         )
         proc = subprocess.run(
             [node, "--input-type=module", "-e", js],
@@ -437,6 +443,7 @@ class StopHookDecisionProposalTest(unittest.TestCase):
         self.assertEqual(result["paths"], [str(self.tmp_dir), str(self.tmp_dir / "missing"), str(self.tmp_dir)])
         self.assertEqual(result["count"], 3)
         self.assertEqual(result["plugin"], "docs-harness-stop-hook")
+        self.assertTrue(result["hasPreExec"])
         self.assertIn("[Docs Harness 补查]", result["text"])
 
 

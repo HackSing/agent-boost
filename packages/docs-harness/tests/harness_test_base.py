@@ -31,7 +31,7 @@ MANAGED_MODULES = (
     "usage_log.py", "usage_report.py", "report_check.py", "checklist_check.py", "runtime_check.py", "runtime_init.py", "runtime_packet.py", "design_style_brief.py", "image_probe.py", "visual_review.py", "symbol_check.py",
     "acceptance_diagnostics.py", "diagram_view.py", "plan_amend.py",
     "plan_selection.py", "plan_check.py", "acceptance_amend.py", "acceptance_render.py", "asset_query.py", "cli_support.py",
-    "host_hooks.py", "host_hook_targets.py", "host_plugin_audit.py", "host_plugins.py", "host_rules.py", "plan_root_cause_hook.py", "dsh_root_cause_plugin.mjs", "context_budget_hook.py",
+    "host_hooks.py", "host_hook_targets.py", "host_plugin_audit.py", "host_plugins.py", "host_rules.py", "plan_root_cause_hook.py", "plan_delivery_gate.py", "dsh_root_cause_plugin.mjs", "context_budget_hook.py",
     "agent_prompt.md",
 )
 

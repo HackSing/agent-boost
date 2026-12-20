@@ -35,9 +35,12 @@ const QUESTION_TOOLS = new Set([
   "ask_user_question", "ask_question", "user_questions", "AskUserQuestion",
 ]);
 const SHELL_TOOLS = new Set(["bash", "pwsh", "pwsh_persistent", "run_checks"]);
-const PLAN_PATH_RE = /(^|[\\/])(docs[\\/]plans[\\/].+\.(md|json)|brain[\\/][^\\/]+[\\/][^\\/]*plan[^\\/]*\.md|implementation_plan\.md)$/i;
+const PLAN_PATH_RE = /(^|[\\/])((?:docs[\\/]|\.docs-harness[\\/])?plans[\\/](?!archive[\\/]).+\.(md|json)|brain[\\/][^\\/]+[\\/][^\\/]*plan[^\\/]*\.md|implementation_plan\.md)$/i;
+const EXCLUDED_PLAN_NAME_RE = /(^|[\\/])(readme|changelog|todo|index|codemap|license|contributing)\.md$/i;
 const NON_CODE_DRAFT_RE = /(^|[\\/])\.docs-harness[\\/](inputs|tasks|reports)[\\/]/i;
-const HARNESS_PLAN_CREATE_RE = /harness\.py\s+plan\s+create\b/i;
+const HARNESS_PLAN_CREATE_RE = /harness\.py\s+plan\s+(?:create|amend)\b/i;
+const ORCA_DISPATCH_RE = /\borca(?:-(?:dev|ide|cli))?\s+(?:orchestration\s+(?:worker-start|send\b(?=.*--to\b))|worktree\s+create\b|bot\s+work\b)/i;
+const WORKER_DONE_HINT_RE = /\bworker_done\b/i;
 
 function extractTextBlocks(content) {
   if (typeof content === "string") return content.trim();
@@ -62,17 +65,24 @@ function parseToolArgs(raw) {
   }
 }
 
-function classifyEditedPath(rawPath, summary) {
+function isPlanPath(filePath) {
+  return Boolean(filePath && PLAN_PATH_RE.test(filePath) && !EXCLUDED_PLAN_NAME_RE.test(filePath));
+}
+
+function classifyEditedPath(rawPath, summary, planPaths) {
   const filePath = typeof rawPath === "string" ? rawPath.trim() : "";
-  if (filePath && PLAN_PATH_RE.test(filePath)) {
+  if (isPlanPath(filePath)) {
     summary.created_plan = true;
+    if (planPaths && !planPaths.written.includes(filePath)) {
+      planPaths.written.push(filePath);
+    }
     return;
   }
   if (filePath && NON_CODE_DRAFT_RE.test(filePath)) return;
   summary.edited_code = true;
 }
 
-function recordToolCall(toolName, rawArgs, summary) {
+function recordToolCall(toolName, rawArgs, summary, planPaths) {
   if (!toolName) return;
   toolName = FAST_ALIASES.get(toolName) ?? toolName;
   const args = parseToolArgs(rawArgs);
@@ -88,18 +98,18 @@ function recordToolCall(toolName, rawArgs, summary) {
     if (args.command === "view") {
       summary.inspected_code = true;
     } else {
-      classifyEditedPath(args.path ?? args.file_path, summary);
+      classifyEditedPath(args.path ?? args.file_path, summary, planPaths);
     }
     return;
   }
   if (EDIT_TOOLS.has(toolName)) {
     if (toolName === "apply_edits" && Array.isArray(args.edits)) {
       for (const item of args.edits) {
-        classifyEditedPath(item?.path, summary);
+        classifyEditedPath(item?.path, summary, planPaths);
       }
       return;
     }
-    classifyEditedPath(args.path ?? args.Path ?? args.file_path ?? args.filePath, summary);
+    classifyEditedPath(args.path ?? args.Path ?? args.file_path ?? args.filePath, summary, planPaths);
     return;
   }
   if (READ_TOOLS.has(toolName)) {
@@ -110,11 +120,17 @@ function recordToolCall(toolName, rawArgs, summary) {
     if (HARNESS_PLAN_CREATE_RE.test(cmd) && !cmd.includes("--dry-run")) {
       summary.created_plan = true;
     }
+    if (ORCA_DISPATCH_RE.test(cmd)) {
+      summary.dispatched_worker = true;
+    }
     if (Array.isArray(args.commands)) {
       for (const entry of args.commands) {
         const sub = String(entry?.command ?? "");
         if (HARNESS_PLAN_CREATE_RE.test(sub) && !sub.includes("--dry-run")) {
           summary.created_plan = true;
+        }
+        if (ORCA_DISPATCH_RE.test(sub)) {
+          summary.dispatched_worker = true;
         }
       }
     }
@@ -144,7 +160,9 @@ export function extractDshTurnPayload(agent, turn) {
     created_plan: false,
     asked_user: false,
     already_challenged: false,
+    dispatched_worker: false,
   };
+  const planPaths = { written: [], read: [] };
   let lastAssistantMessage = "";
 
   for (const ev of turnEvents) {
@@ -163,7 +181,7 @@ export function extractDshTurnPayload(agent, turn) {
       continue;
     }
     if (ev.type === "tool/call") {
-      recordToolCall(String(ev.data?.name ?? ""), ev.data?.arguments, summary);
+      recordToolCall(String(ev.data?.name ?? ""), ev.data?.arguments, summary, planPaths);
     }
   }
 
@@ -177,6 +195,7 @@ export function extractDshTurnPayload(agent, turn) {
     prompt: userText,
     last_assistant_message: lastAssistantMessage,
     turn_summary: summary,
+    plan_paths: planPaths,
   };
 }
 
@@ -244,6 +263,30 @@ export function runPythonHook(hookScript, payload, timeoutMs = DEFAULT_TIMEOUT_M
   });
 }
 
+function createPreExecuteListener(hookScript, timeoutMs) {
+  return async (exec, next) => {
+    try {
+      const toolName = String(exec?.name ?? "");
+      if (exec?.agent && SHELL_TOOLS.has(toolName)) {
+        const args = parseToolArgs(exec.arguments);
+        const cmd = String(args.command ?? args.cmd ?? args.CommandLine ?? "");
+        if (WORKER_DONE_HINT_RE.test(cmd)) {
+          const base = extractDshTurnPayload(exec.agent, exec.log?.turn);
+          const payload = { ...base, hook_event_name: "PreToolUse", tool_name: toolName, tool_input: args };
+          const res = await runPythonHook(hookScript, payload, timeoutMs, exec.signal);
+          const out = res?.hookSpecificOutput;
+          if (out?.permissionDecision === "deny" && typeof out.permissionDecisionReason === "string" && out.permissionDecisionReason.trim()) {
+            return { kind: "deny", reason: out.permissionDecisionReason.trim() };
+          }
+        }
+      }
+    } catch {
+      // Fail-open on PreToolUse hook failure.
+    }
+    return next();
+  };
+}
+
 export function apply(ctx, rawConfig = {}) {
   if (typeof ctx?.on !== "function") return;
   const hookScript =
@@ -260,10 +303,10 @@ export function apply(ctx, rawConfig = {}) {
       if (!agent || signal?.aborted) return;
       const payload = extractDshTurnPayload(agent, turn);
       const s = payload.turn_summary;
-      if (s.already_challenged || s.asked_user) return;
-      if (!payload.last_assistant_message) return;
+      if (s.asked_user) return;
+      if (!payload.last_assistant_message && !s.already_challenged) return;
       const res = await runPythonHook(hookScript, payload, timeoutMs, signal);
-      if (signal?.aborted) return;
+      if (signal?.aborted || s.already_challenged) return;
       if (res?.decision === "block" && typeof res.reason === "string" && res.reason.trim()) {
         if (typeof agent.steer === "function") {
           agent.steer(Object.freeze({
@@ -279,9 +322,12 @@ export function apply(ctx, rawConfig = {}) {
     }
   };
 
+  const preExecuteListener = createPreExecuteListener(hookScript, timeoutMs);
   if (typeof ctx.effect === "function") {
     ctx.effect(() => ctx.on("agent/turn-stopping", listener), `${name}: turn-stopping`);
+    ctx.effect(() => ctx.on("tools/pre-execute", preExecuteListener), `${name}: pre-execute`);
   } else {
     ctx.on("agent/turn-stopping", listener);
+    ctx.on("tools/pre-execute", preExecuteListener);
   }
 }

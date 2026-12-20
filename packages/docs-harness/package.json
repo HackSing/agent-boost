@@ -84,6 +84,7 @@
     "scripts/host_plugins.py",
     "scripts/host_rules.py",
     "scripts/plan_root_cause_hook.py",
+    "scripts/plan_delivery_gate.py",
     "scripts/dsh_root_cause_plugin.mjs",
     "scripts/context_budget_hook.py",
     "scripts/routing_registry.py",
