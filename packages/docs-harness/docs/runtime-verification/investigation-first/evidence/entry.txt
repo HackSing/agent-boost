@@ -1,0 +1,8 @@
+antigravity single route, idempotent 1685 file bytes
+dsh single route, idempotent 1501 file bytes
+codex single route, idempotent 1548 file bytes
+claude single route, idempotent 1548 file bytes
+Antigravity SessionStart once, targeted continue, repeat/local/empty/invalid/path error pass
+agy plugin list: enabled
+DSH ACP: single Stop registration
+Synthetic Fast query + slice: 201 231 bytes; endpoints (10,100) -> (27,117), width 90 unchanged

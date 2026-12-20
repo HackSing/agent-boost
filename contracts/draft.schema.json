@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Disabled v1 proposals, one message per object",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "file", "owner", "event", "group", "handler", "afterSha256", "backupId"],
+      "properties": {
+        "kind": {"const": "codex-hook.v1"},
+        "file": {"const": ".codex/hooks.json"},
+        "owner": {"enum": ["agent-fast", "docs-harness"]},
+        "event": {"enum": ["SessionStart", "Stop"]},
+        "group": {"type": "integer", "minimum": 0},
+        "handler": {"type": "integer", "minimum": 0},
+        "afterSha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "backupId": {"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,64}$"}
+      },
+      "oneOf": [
+        {"properties": {"owner": {"const": "agent-fast"}, "event": {"const": "SessionStart"}}},
+        {"properties": {"owner": {"const": "docs-harness"}, "event": {"const": "Stop"}}}
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "tool", "path"],
+      "properties": {
+        "kind": {"const": "outline.v1"},
+        "tool": {"const": "quick_outline"},
+        "path": {"type": "string", "pattern": "^[a-zA-Z0-9_-]+([.][a-zA-Z0-9_-]+)*$"}
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "status", "text"],
+      "properties": {
+        "kind": {"const": "outline-result.v1"},
+        "status": {"enum": ["ok", "unavailable"]},
+        "text": {"type": "string", "maxLength": 4096}
+      }
+    }
+  ]
+}

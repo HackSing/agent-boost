@@ -1,0 +1,19 @@
+{
+  "valid": [
+    {"kind":"codex-hook.v1","file":".codex/hooks.json","owner":"agent-fast","event":"SessionStart","group":1,"handler":0,"afterSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","backupId":"before-1"},
+    {"kind":"codex-hook.v1","file":".codex/hooks.json","owner":"docs-harness","event":"Stop","group":0,"handler":2,"afterSha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","backupId":"before-2"},
+    {"kind":"outline.v1","tool":"quick_outline","path":"main.ts"},
+    {"kind":"outline-result.v1","status":"ok","text":"function main()"},
+    {"kind":"outline-result.v1","status":"unavailable","text":""}
+  ],
+  "invalid": [
+    {"base":0,"patch":{"owner":"docs-harness"}},
+    {"base":1,"patch":{"handler":-1}},
+    {"base":1,"patch":{"afterSha256":"unknown"}},
+    {"base":0,"patch":{"file":".codex/config.toml"}},
+    {"base":2,"patch":{"tool":"apply_edits"}},
+    {"base":2,"patch":{"path":"../main.ts"}},
+    {"base":2,"patch":{"command":"echo"}},
+    {"base":3,"patch":{"status":"running"}}
+  ]
+}

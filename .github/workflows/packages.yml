@@ -1,0 +1,98 @@
+name: Packages
+on: [push, pull_request]
+permissions:
+  contents: read
+env:
+  npm_config_update_notifier: "false"
+jobs:
+  agent-fast:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 24]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci --prefix packages/agent-fast --registry=https://registry.npmjs.org/ --replace-registry-host=always
+      - run: npm run typecheck
+      - run: npm run test:fast
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: npm run test:installer
+      - run: npm run test:diagnostics
+        if: matrix.node == 24
+      - run: npm run test:host-lifecycle
+      - run: npm run test:antigravity
+        if: matrix.node == 24
+      - run: npm run pack:check -- agent-fast
+
+  docs-harness:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.12", "3.x"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Provide the minimum interpreter for the CLI compatibility probe
+        if: matrix.python-version != '3.9'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Enable image probe tests
+        run: |
+          python3 -m pip install --only-binary=:all: "Pillow==${{ matrix.python-version == '3.9' && '11.3.0' || '13.0.0' }}"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install locked TypeScript for source checks
+        run: npm ci --prefix packages/agent-fast --ignore-scripts --registry=https://registry.npmjs.org/ --replace-registry-host=always
+      - run: npm run test:docs
+      - name: Rehearse synthetic local upgrades and rollback
+        run: npm run test:downstream
+      - run: npm run pack:check -- docs-harness
+
+  contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: python3 -IB contracts/check.py
+
+  integration:
+    runs-on: ubuntu-24.04
+    env:
+      COEXIST_CACHE: ${{ github.workspace }}/.coexist-cache
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Seed npm cache from the Fast lockfile
+        run: npm ci --prefix packages/agent-fast --ignore-scripts --registry=https://registry.npmjs.org/ --replace-registry-host=always --cache "$COEXIST_CACHE"
+      - name: Exercise offline installs and host coexistence
+        run: npm run test:integration

@@ -1,0 +1,65 @@
+{
+  "name": "agent-fast",
+  "version": "0.1.1",
+  "description": "Multi-agent latency, token, and worktree accelerator for Orca, Antigravity, Claude Code, Codex, DeepSeek Harness, and pi",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/HackSing/agent-boost.git",
+    "directory": "packages/agent-fast"
+  },
+  "homepage": "https://github.com/HackSing/agent-boost#readme",
+  "bugs": {
+    "url": "https://github.com/HackSing/agent-boost/issues"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "agent-fast": "./dist/agent-fast.mjs",
+    "agent-fast-mcp": "./dist/mcp-server.mjs"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public"
+  },
+  "files": [
+    "dist/*.mjs",
+    "templates/**/*",
+    "README.md",
+    "README.zh-CN.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "prepack": "npm run build",
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "doctor": "node dist/agent-fast.mjs doctor",
+    "install:dry": "node dist/agent-fast.mjs install --dry-run"
+  },
+  "keywords": [
+    "agent-fast",
+    "multi-agent",
+    "orca",
+    "antigravity",
+    "claude-code",
+    "codex",
+    "deepseek-harness",
+    "pi-coding-agent",
+    "mcp",
+    "hooks",
+    "worktree",
+    "performance"
+  ],
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "esbuild": "^0.25.0",
+    "smol-toml": "1.9.1",
+    "typescript": "^5.8.0",
+    "yaml": "^2.9.1"
+  }
+}

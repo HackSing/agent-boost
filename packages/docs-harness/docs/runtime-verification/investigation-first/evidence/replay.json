@@ -1,0 +1,80 @@
+{
+  "original": {
+    "baseline": {
+      "followups": 3,
+      "missed": 6,
+      "false_alarms": 3,
+      "reason_bytes": 2712,
+      "scripted_reads": 12,
+      "repeated_within_turn": 1,
+      "outcomes": {
+        "frame1": "stop",
+        "frame2": "stop",
+        "frame3": "stop",
+        "frame4": "other",
+        "metric": "stop",
+        "cache": "stop",
+        "local": "stop",
+        "enough": "other",
+        "offline": "stop",
+        "overbuild": "stop",
+        "plan": "other",
+        "negated": "stop"
+      }
+    },
+    "current": {
+      "followups": 5,
+      "missed": 1,
+      "false_alarms": 0,
+      "reason_bytes": 624,
+      "scripted_reads": 12,
+      "repeated_within_turn": 1,
+      "outcomes": {
+        "frame1": "链路",
+        "frame2": "stop",
+        "frame3": "可达",
+        "frame4": "stop",
+        "metric": "实测",
+        "cache": "可达",
+        "local": "stop",
+        "enough": "stop",
+        "offline": "stop",
+        "overbuild": "链路",
+        "plan": "stop",
+        "negated": "stop"
+      }
+    }
+  },
+  "contrast": {
+    "baseline": {
+      "followups": 0,
+      "missed": 3,
+      "false_alarms": 0,
+      "reason_bytes": 0,
+      "scripted_reads": 3,
+      "repeated_within_turn": 0,
+      "outcomes": {
+        "explicit": "stop",
+        "other": "stop",
+        "probe": "stop",
+        "different": "stop",
+        "alternate": "stop"
+      }
+    },
+    "current": {
+      "followups": 3,
+      "missed": 0,
+      "false_alarms": 0,
+      "reason_bytes": 405,
+      "scripted_reads": 3,
+      "repeated_within_turn": 0,
+      "outcomes": {
+        "explicit": "不变量",
+        "other": "不变量",
+        "probe": "stop",
+        "different": "stop",
+        "alternate": "可达"
+      }
+    }
+  }
+}

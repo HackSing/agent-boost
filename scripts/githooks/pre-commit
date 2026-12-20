@@ -1,0 +1,10 @@
+#!/bin/sh
+# The upstream setup shim runs from the Git root. Scope governance to its source tree.
+set -e
+cd "$(git rev-parse --show-toplevel)/packages/docs-harness"
+PYTHON_BIN=python3
+command -v python3 >/dev/null || PYTHON_BIN=python
+"$PYTHON_BIN" scripts/harness.py assets-check --target . --fast
+if [ -f scripts/githooks/pre-commit.local ]; then
+    . ./scripts/githooks/pre-commit.local
+fi

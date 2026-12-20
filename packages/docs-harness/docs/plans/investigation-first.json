@@ -1,0 +1,100 @@
+{
+  "schema_version": "docs-harness/plan/v3",
+  "plan_level": "full",
+  "plan_profile": "general",
+  "secondary_profiles": [],
+  "template_versions": [
+    "level/full@2.46.5",
+    "profile/general@2.46.5"
+  ],
+  "selection_fingerprint": "sha256:324fb37d87eefadd6c2996e9343e40755dcc5f218b051b73f8a70b47aa9307db",
+  "content": {
+    "title": "首轮按证据调查，Stop 仅补实质缺口",
+    "key_symbols": [
+      "evaluate_stop",
+      "_extract_turn_summary",
+      "CHALLENGE_REASON"
+    ],
+    "background": "基线 origin/main 1cf519f。installer/planner.mjs 通过 buildRoutingRulesMarkdown 安装 Fast 宿主规则，Docs 项目由 scripts/agent_prompt.md 生成入口，Antigravity 另读 host_rules.py。现有 evaluate_stop 对建计划、方案标题、特判措辞均可固定打回一次，明明已有证据也会续跑。首轮缺少区分实际调用和候选定义、以不变量排除不相干原因的引导。",
+    "objective": "在第一次调查时缩小搜索范围、检验竞争解释，证据足够即停。降低重复读和无效续跑，不以字数声称节省真实 token。",
+    "non_goals": [
+      "不诊断或改动业务仓，不引入模型调用、采集、外部服务或额外索引，不写本机宿主，不推送发布。"
+    ],
+    "success_criteria": [
+      "完整证据、合理小修、明确待测和仅创建计划不触发。存在可观察的因果矛盾或无依据定论时只追问对应判别证据，同轮去重。",
+      "脱敏回放同时公布漏检与误报。隔离安装检查调查指引可见、无重复，双包回归通过。"
+    ],
+    "execution_scope": [
+      "Fast 路由规则与实际安装入口。Docs 受管项目提示、故障路由、Antigravity 规则、共享 Python Stop 与 DSH 桥接、测试和文档。"
+    ],
+    "implementation": [
+      "冻结计划并发布工作项 26，保存基线。先用同一组输入回放旧钩子，标注是否有具体缺口。",
+      "首轮先区分简单和复杂。复杂时用已有索引、批量符号与引用检索定位实际入口、边界和首个偏差，只补关键切片。能力不可用时用原生工具。",
+      "让 Stop 依赖可观察的证据缺口，删除通用复核触发，保留协议、显式豁免、单轮防重和失败放行。",
+      "在临时 HOME 验证安装、协议和回放，构建并跑双包测试，登记验收再结算。"
+    ],
+    "progress": {
+      "completed_steps": [
+        "计划快照 7885fd2 已交工作项 26",
+        "完成前置路由、证据引导和定向补查。按用户要求放宽 Pi 与 DSH 简报预算，保留完整判断规则。",
+        "隔离安装、双包回归、17 例基线对照已完成。隐含不变量漏检 1 例，不外推真实 token。详见 docs/runtime-verification/investigation-first/README.md。"
+      ],
+      "remaining_steps": []
+    },
+    "process_flowchart": "```mermaid\nflowchart TD\n A[故障] --> B{边界明确吗}\n B -->|是| C[局部验证]\n B -->|否| D[批量查入口与首次偏差]\n D --> E{工具可用吗}\n E -->|否| F[原生检索或标待测]\n E -->|是| G[选择最小判别实验]\n F --> G\n C --> H{具体缺口}\n G --> H\n H -->|有| I[只补该证据]\n H -->|无| J[结束]\n I --> J\n I -->|异常| K[放行并回退]\n```",
+    "ux_journey": "用户描述故障，助手先给最有区分力的观察或实验，区分实证、推测、待测和候选改进。缺工具就说明缺口。只改证据支持的位置，答复无需固定格式。",
+    "module_interfaces": [
+      "Fast buildRoutingRulesMarkdown(host, tools) 复用工具路由，经安装器传到各宿主。Docs agent_prompt.md 和 host_rules.py 负责项目与全局工作流，避免重复要求。",
+      "scripts/plan_root_cause_hook.py 的 evaluate_stop(payload) 复用 _extract_turn_summary，返回现有 block 或 continue，DSH 经 dsh_root_cause_plugin.mjs 适配。"
+    ],
+    "acceptance_plan": [
+      "渐进反例：输入框宽度变三分之一且重影。裸图与分流不能证明要加网格；原点丢失导致的平移不能解释缩宽；绕过树的路径不能归因深度 8 或 350 节点；底层拾取可复用，裁切必要性和 2 毫秒、0 像素、80% 均待测。",
+      "独立跨层反例、无工具、简单修复、充分证据及过度设计分别判定。基线和新版使用相同载荷、工具轨迹与标签，计补查、关键漏项、误报和注入字节；固定轨迹重复读按同路径同切片计，不能据此推断模型实际节省。",
+      "临时目录构建安装，多宿主验证前置规则和 Stop 正反例，尽量用本地宿主加载器。无真实模型数据时单列限制。"
+    ],
+    "verification_scope": {
+      "mode": "repository_full",
+      "commands": [
+        "npm run build",
+        "npm run test:fast",
+        "npm run test:docs",
+        "npm run test:installer"
+      ],
+      "reused_passed_evidence": [],
+      "layers": [
+        "repository_full_test",
+        "local_runtime",
+        "package_or_install"
+      ]
+    },
+    "acceptance_required": true,
+    "knowledge_impact": "unchanged",
+    "constraints": [
+      "初始 git status 干净。保留自定义规则、宿主协议和原有豁免。不得混淆定义与运行路径、提示开销与真实账单。"
+    ],
+    "risks_and_rollback": [
+      "自由文本可能漏判，避免扩大关键词表。若误拦或安装冲突，回退实现提交并重新构建临时包；保留冻结计划与历史数据。"
+    ]
+  },
+  "acceptance_refs": [
+    "docs/acceptance/investigation-first.json"
+  ],
+  "governance": {
+    "acceptance_required": true,
+    "knowledge_impact": "unchanged",
+    "updated_knowledge_refs": [],
+    "unchanged_reason": "改变首轮路由与补查条件，既有知识资产没有声明相关触发策略，验收数据已归档。",
+    "governance_settled_at": "2026-12-19T18:03:15+00:00",
+    "amend_log": [
+      {
+        "amended_at": "2026-12-19T18:03:15+00:00",
+        "reason": "已完成实现与隔离验证，按用户意图优先保留完整判断规则。",
+        "fingerprint_before": "sha256:e3e8a589b3d6aa178e7a958a2465770a96bcd19c927f899c37f10d333a07f2bd",
+        "fingerprint_after": "sha256:1643fadf608df46fe24f405cdf4a6f7988e53b2fd322b3ffa3f9512416e25b0e"
+      }
+    ]
+  },
+  "frozen_at": "2026-12-19T17:55:32+00:00",
+  "plan_fingerprint": "sha256:974452becf60801efc188669633e27b5442c3093161f2f837f3fe3aa6a732bea",
+  "last_amended_at": "2026-12-19T18:03:15+00:00"
+}

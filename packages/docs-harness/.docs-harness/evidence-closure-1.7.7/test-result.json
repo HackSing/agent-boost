@@ -1,0 +1,11 @@
+{
+  "schema_version": "docs-harness/evidence-declaration/v1",
+  "type": "test_result",
+  "write_set": [],
+  "read_set": [
+    "tests/test_release_version_sync.py",
+    "docs/testing.md"
+  ],
+  "concurrent_drift": [],
+  "conclusion": "完整回归实测通过（写入发生在重新准入冻结基线之前，write_set 为空）：npm test 运行去重后发现集合计 276 项测试（test_harness 275 项 + 版本同步 1 项），结果 OK，0 failures 0 errors；发现集断言证明无继承重复执行、无漏测。新增 verification.command_timeout_seconds 项目配置（默认 120 秒不变，本仓配置 900 秒适配长测试套件），非法值返回 invalid_project_config 失败关闭。npm run self-test 通过（rule_errors 为空）。npm run pack:check 通过。release sync --target . 返回 status=consistent，VERSION、controller、skill、package 四源一致，CHANGELOG 顶版本一致，diffs 为空（闭合验收时版本真源为 1.7.7；收尾阶段并行优化将四源升为 1.8.2，release sync 复验仍 consistent）。Python 编译与 JSON 解析正常。"
+}

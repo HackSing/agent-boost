@@ -1,0 +1,25 @@
+{
+  "ruleFileMaxBytes": 24000,
+  "tools": {
+    "batch_search": "inspected_code",
+    "quick_outline": "inspected_code",
+    "read_slices": "inspected_code",
+    "apply_edits": "edited_code",
+    "run_checks": "created_plan"
+  },
+  "probeArgs": {
+    "edits": [{"path": "src/example.ts"}],
+    "commands": [{"command": "python3 scripts/harness.py plan create"}]
+  },
+  "prefixes": {
+    "native": "",
+    "dshMcp": "mcp__agent-fast__",
+    "antigravity": "mcp_agent-fast_fast_",
+    "legacyAntigravity": "mcp_agy-fast_fast_",
+    "underscoreMcp": "mcp__agent_fast__",
+    "legacyMcp": "mcp__agy-fast__"
+  },
+  "unknown": ["mcp__other__read_slices", "mcp__agent-fast__apply_edits_extra", "FAST_batch_search"],
+  "workspace": {"private": "gitDir", "shared": "gitCommonDir"},
+  "codex": {"file": ".codex/hooks.json", "SessionStart": "agent-fast", "Stop": "docs-harness"}
+}

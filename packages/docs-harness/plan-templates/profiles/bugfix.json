@@ -1,0 +1,32 @@
+{
+  "schema_version": "docs-harness/plan-template/v3",
+  "kind": "profile",
+  "id": "bugfix",
+  "version": "2.46.5",
+  "fields": [
+    {"id": "exact_reproduction", "label": "精确复现", "required": true},
+    {"id": "event_timeline", "label": "完整事件时间线", "required": true},
+    {"id": "first_divergence", "label": "首次偏离", "required": true},
+    {"id": "root_cause_evidence", "label": "根因证据", "required": true, "guidance": "从首次偏差追溯共因，列出源码位置、同类入口及受影响路径。"},
+    {"id": "fix_boundary", "label": "修复边界", "required": true, "guidance": "说明在哪个根因层消除共因，以及为何该范围足够；局部根因允许小修。"},
+    {"id": "regression_paths", "label": "正向、负向与回归路径", "required": true, "guidance": "列出原例和同类情形的验证步骤与预期，实施后记录结果或缺口。"},
+    {
+      "id": "affected_modules",
+      "label": "受影响模块",
+      "required": true,
+      "guidance": "列出由根因、调用链和改动面证明会受影响的模块；不得用整个仓库代替影响分析。"
+    },
+    {
+      "id": "full_regression_trigger",
+      "label": "仓库级全量测试触发依据",
+      "required": true,
+      "guidance": "仅接受 cross_module_change、public_contract_change、shared_infrastructure_change、dependency_or_shared_fixture_change、release_gate；未触发时 required=false。"
+    },
+    {
+      "id": "failure_attribution",
+      "label": "失败归因规则",
+      "required": true,
+      "guidance": "声明 change_related、unrelated、pre_existing、environment、flaky 五类，非本次变更失败必须分项记录并引用证据。"
+    }
+  ]
+}

@@ -1,0 +1,167 @@
+{
+  "schema_version": "docs-harness/runtime-verification/v1",
+  "task": "investigation-first",
+  "surface": "cli",
+  "risk": "complex",
+  "environment": {
+    "description": "macOS 本机后台进程，Node 24、Python 3.14，临时 HOME 和合成 Git 工作区",
+    "start_command": "python3 integration/investigation/check.py",
+    "data_setup": "使用真实安装器、脱敏回复、独立临时 HOME 和两文件合成 Python 坐标变换。",
+    "mock": true,
+    "mock_rationale": "固定脱敏输入以控制版本间变量，不触碰业务数据或向外部模型发送请求。",
+    "mock_limitations": "仅覆盖钩子协议和工具执行，不覆盖模型理解、真实对话成本或原始业务缺陷复现。"
+  },
+  "flows": [
+    {
+      "name": "入口与启动快照",
+      "steps": [
+        "将四个宿主安装至临时 HOME 并重复一次",
+        "执行已安装的 SessionStart 命令及本机插件列表检查"
+      ],
+      "expected": "每个入口只有一份调查引导",
+      "observed": "四端重复安装无差异，启动快照无重复指引，agy 报告启用。",
+      "evidence_refs": [
+        "evidence/entry.txt"
+      ]
+    },
+    {
+      "name": "同输入跨版本回放",
+      "steps": [
+        "从 1cf519f 提取 Python 钩子",
+        "给两版本发送同一批脱敏样本并核对触发原因"
+      ],
+      "expected": "证据充足或仅保存计划无需补查",
+      "observed": "原组误报从三次降为零，隐含几何关系漏检一次。",
+      "evidence_refs": [
+        "evidence/replay.json"
+      ]
+    }
+  ],
+  "states": [
+    {
+      "name": "success",
+      "applicable": true,
+      "expected": "只追问缺失的路径证据",
+      "observed": "可达性矛盾返回 continue，重复调用放行。",
+      "evidence_refs": [
+        "evidence/entry.txt"
+      ],
+      "reason": null
+    },
+    {
+      "name": "invalid_input",
+      "applicable": true,
+      "expected": "非法输入时放行并正常结束",
+      "observed": "非对象载荷得到空响应对象且正常退出。",
+      "evidence_refs": [
+        "evidence/entry.txt"
+      ],
+      "reason": null
+    },
+    {
+      "name": "runtime_error",
+      "applicable": true,
+      "expected": "不可读的会话文件不阻塞",
+      "observed": "超长路径触发文件访问错误，进程返回空对象。",
+      "evidence_refs": [
+        "evidence/entry.txt"
+      ],
+      "reason": null
+    }
+  ],
+  "data": [
+    {
+      "scenario": "realistic",
+      "input": "同一故障四轮脱敏文本",
+      "expected": "撤回无依据的控件树归因",
+      "observed": "第三轮提示可达性，第四轮明确待测后结束。",
+      "evidence_refs": [
+        "evidence/replay.json"
+      ]
+    },
+    {
+      "scenario": "empty",
+      "input": "空对象无上下文",
+      "expected": "没有断言时直接放行",
+      "observed": "无会话文本返回空对象，未产生补查。",
+      "evidence_refs": [
+        "evidence/entry.txt"
+      ]
+    },
+    {
+      "scenario": "invalid",
+      "input": "JSON 字符串作为载荷",
+      "expected": "无效类型不触发反证",
+      "observed": "程序正常返回空对象，未注入任何提示。",
+      "evidence_refs": [
+        "evidence/entry.txt"
+      ]
+    },
+    {
+      "scenario": "boundary",
+      "input": "同一输入两端同时增加十七",
+      "expected": "纯平移不能改变宽度",
+      "observed": "端点从十和一百变为二十七和一百一十七，差值均为九十。",
+      "evidence_refs": [
+        "evidence/entry.txt"
+      ]
+    }
+  ],
+  "ui": {
+    "applicable": false,
+    "reason": "本次只涉及命令行、文本规则和钩子协议，无界面改动。"
+  },
+  "probes": [
+    {
+      "name": "edge-probe",
+      "intent": "edge",
+      "result": "同轮二次发送同一冲突仅首条返回补查。",
+      "evidence_refs": [
+        "evidence/entry.txt"
+      ]
+    },
+    {
+      "name": "invalid-probe",
+      "intent": "invalid",
+      "result": "错误路径和非法载荷均放行，无重试循环。",
+      "evidence_refs": [
+        "evidence/entry.txt"
+      ]
+    }
+  ],
+  "defects": [
+    {
+      "summary": "路由文件变化造成安装审查拒绝，原简报预算不足。",
+      "severity": "major",
+      "fix": "逐行核对并锁定新指纹，保留旧版回滚与完整首轮指引。",
+      "recheck": "安装器四十八项通过，Fast 六十二项通过。",
+      "evidence_refs": [
+        "evidence/build.txt"
+      ]
+    }
+  ],
+  "no_defect_rationale": null,
+  "iterations": [
+    {
+      "pass": 1,
+      "status": "failed",
+      "summary": "旧指纹拒绝新版规则，简报长度测试失败。",
+      "evidence_refs": [
+        "evidence/build.txt"
+      ]
+    },
+    {
+      "pass": 2,
+      "status": "passed",
+      "summary": "更新审查和预算后，重复安装及四宿主指引检查通过。",
+      "evidence_refs": [
+        "evidence/entry.txt",
+        "evidence/build.txt"
+      ]
+    }
+  ],
+  "uncovered": [
+    "无真实模型会话，不能外推首轮准确率或 token 节省。隐含的领域不变量仍需首轮推理。"
+  ],
+  "conclusion": "隔离安装和协议通过。局部文本规则不能发现所有因果错误，不能据此声称真实对话成本下降。"
+}

@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+*.tgz
+test_output.log
+.DS_Store
+.tmp-*
+/.playwright-mcp/
+/.docs-harness/runs/
+/.docs-harness/background/
+/.docs-harness/knowledge-jobs/
+/.docs-harness/task-inputs/
+/.docs-harness/quality-ledger/
+/.qoder/repowiki/
+/.v2c/
+/.video_agent/

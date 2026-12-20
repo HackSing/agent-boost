@@ -1,0 +1,16 @@
+# agent-fast Tool Routing & Latency Hygiene Rules
+
+Built-in `read_file` is locally allowlisted (0 cloud review, ~7ms, 46 KB / 800 lines), while MCP tools, `edit_file`, `write_file`, and shell commands go through serial cloud safety review. Batch N independent operations into 1 `agent-fast_fast` MCP call to cut turns and review latency.
+
+| Task | Preferred Tool |
+| :--- | :--- |
+| 1–2 unknown files `<=800` lines or known ranges | Built-in `read_file` (parallel) |
+| Unknown file `>800` lines or `>=3` unknown `>300`-line files | `quick_outline` (`mode: "skeleton"` for signatures) |
+| Multiple `<=120`-line slices or symbol bodies | `read_slices` (`symbols` / `lineRanges`) |
+| `>=2` text/regex/symbol/related/glob/fuzzy/read-only git queries | `batch_search` (start broad queries with `files_with_matches`/`count`) |
+| `>=2` hunks, `>=2` files, or edit + inline `verify` | `apply_edits` (`bestEffort: true` for `>=3` files; omit bounds on unique targets) |
+| `>=2` independent non-interactive shell commands | `run_checks` (`outputMode: "compact"` default, `CI=1`, optional `failFast`) |
+
+- Always pass a concise `toolSummary` and explicit workspace `cwd`.
+- Read the `[agent-fast startup snapshot]` before running redundant `ls`/`git status`.
+- Never emit file edits and dependent `run_command`/`run_checks` in the same turn; use `apply_edits(verify=...)` or verify in the next turn.

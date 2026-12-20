@@ -1,0 +1,21 @@
+{
+  "name": "agent-fast-monorepo",
+  "private": true,
+  "scripts": {
+    "host": "node installer/cli.mjs",
+    "diagnose": "node diagnostics/cli.mjs",
+    "test:diagnostics": "node --test diagnostics/test/*.test.mjs && node integration/diagnostics/run.mjs",
+    "test:installer": "node --test installer/test/*.test.mjs",
+    "typecheck": "npm --prefix packages/agent-fast run typecheck",
+    "build": "node scripts/warn-legacy-dist.mjs && npm --prefix packages/agent-fast run build && npm --prefix packages/docs-harness run self-test",
+    "test:fast": "npm --prefix packages/agent-fast test",
+    "test:docs": "python3 scripts/check_docs.py --tests",
+    "test:host-lifecycle": "node integration/host-lifecycle/run.mjs --self-test && node integration/host-lifecycle/run.mjs",
+    "test:antigravity": "node integration/antigravity-migration/run.mjs --self-test && node integration/antigravity-migration/run.mjs",
+    "test:downstream": "python3 -IBS integration/downstream/test_rehearse.py",
+    "test:integration": "python3 integration/coexist.py",
+    "assets": "python3 scripts/check_docs.py",
+    "test": "npm run test:fast && npm run test:installer && npm run test:docs",
+    "pack:check": "node scripts/check-pack.mjs"
+  }
+}

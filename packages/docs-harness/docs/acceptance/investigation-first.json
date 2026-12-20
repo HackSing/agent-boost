@@ -1,0 +1,111 @@
+{
+  "schema_version": "docs-harness/acceptance-asset/v1",
+  "title": "首轮调查与按缺口补查验收",
+  "objective": "核对双包回归、脱敏回放和隔离安装入口",
+  "key_symbols": [
+    "evaluate_stop",
+    "_extract_turn_summary"
+  ],
+  "plan_ref": "docs/plans/investigation-first.json",
+  "knowledge_refs": [],
+  "criteria": [
+    {
+      "id": "tests",
+      "title": "双包构建与回归",
+      "acceptance_type": "behavior_acceptance",
+      "layer": "L2",
+      "evidence_layer": "repository_full_test",
+      "status": "passed",
+      "records": [
+        {
+          "schema_version": "docs-harness/acceptance-record/v3",
+          "record_id": "acc-20261219T180315-e451e8ab15",
+          "objective_fingerprint": "sha256:0648fa70c5804b6a4e26edc3d30a4fc74335738c47cbffe496a75ed17eae3d5a",
+          "acceptance_type": "behavior_acceptance",
+          "status": "passed",
+          "layer": "L2",
+          "evidence_layer": "repository_full_test",
+          "method": "执行根构建、两包回归、安装器、七宿主生命周期和 Antigravity 迁移测试。",
+          "evidence_refs": [
+            "docs/runtime-verification/investigation-first/evidence/build.txt",
+            "docs/runtime-verification/investigation-first/README.md"
+          ],
+          "reason": null,
+          "next_action": null,
+          "failure_attributions": [],
+          "recorded_at": "2026-12-19T18:03:15+00:00"
+        }
+      ]
+    },
+    {
+      "id": "cases",
+      "title": "同输入回放与成本",
+      "acceptance_type": "behavior_acceptance",
+      "layer": "L3",
+      "evidence_layer": "local_runtime",
+      "status": "passed",
+      "records": [
+        {
+          "schema_version": "docs-harness/acceptance-record/v3",
+          "record_id": "acc-20261219T180315-c1f3497b01",
+          "objective_fingerprint": "sha256:0648fa70c5804b6a4e26edc3d30a4fc74335738c47cbffe496a75ed17eae3d5a",
+          "acceptance_type": "behavior_acceptance",
+          "status": "passed",
+          "layer": "L3",
+          "evidence_layer": "local_runtime",
+          "method": "执行基线与当前脚本，复核 17 组决策，记录隐含不变量的漏检与静态成本限制。",
+          "evidence_refs": [
+            "docs/runtime-verification/investigation-first/evidence/replay.json",
+            "docs/runtime-verification/investigation-first/README.md"
+          ],
+          "reason": null,
+          "next_action": null,
+          "failure_attributions": [],
+          "recorded_at": "2026-12-19T18:03:15+00:00"
+        }
+      ]
+    },
+    {
+      "id": "entry",
+      "title": "隔离宿主入口与去重",
+      "acceptance_type": "behavior_acceptance",
+      "layer": "L4",
+      "evidence_layer": "package_or_install",
+      "status": "passed",
+      "records": [
+        {
+          "schema_version": "docs-harness/acceptance-record/v3",
+          "record_id": "acc-20261219T180315-882644921b",
+          "objective_fingerprint": "sha256:0648fa70c5804b6a4e26edc3d30a4fc74335738c47cbffe496a75ed17eae3d5a",
+          "acceptance_type": "behavior_acceptance",
+          "status": "passed",
+          "layer": "L4",
+          "evidence_layer": "package_or_install",
+          "method": "通过真实安装器生成四端规则，执行隔离入口及本机 CLI 加载检查，不调用模型。",
+          "evidence_refs": [
+            "docs/runtime-verification/investigation-first/evidence/entry.txt",
+            "docs/runtime-verification/investigation-first/README.md"
+          ],
+          "reason": null,
+          "next_action": null,
+          "failure_attributions": [],
+          "recorded_at": "2026-12-19T18:03:15+00:00"
+        }
+      ]
+    }
+  ],
+  "status": "passed",
+  "revision": 2,
+  "revision_history": [
+    {
+      "revision": 1,
+      "asset_fingerprint": "sha256:8e74ed731ccce9b3aef14bd2efb4ef0de2b086bc5b328c17cb7aaf60b66c557f",
+      "updated_at": "2026-12-19T17:55:58+00:00"
+    }
+  ],
+  "created_at": "2026-12-19T17:55:58+00:00",
+  "updated_at": "2026-12-19T18:03:15+00:00",
+  "settled_at": "2026-12-19T18:03:15+00:00",
+  "asset_fingerprint": "sha256:60f2adde71b3d3aa02c8b142020d38865012a70b85d501a151f9dc4afaf157a8",
+  "replacement": null
+}

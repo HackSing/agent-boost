@@ -1,0 +1,28 @@
+name: Assets Check
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  assets-check:
+    # setup-python provides CPython 3.9 x64 on Ubuntu 24.04 but not 26.04.
+    runs-on: ${{ matrix.python-version == '3.9' && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # 首项是 README 写明的最低版本，tests/test_cli_surface.py 核对两处一致。
+        python-version: ["3.9", "3.x"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Check managed assets
+        run: python3 scripts/harness.py assets-check --target . --strict
+      - name: Run repository tests
+        run: npm test

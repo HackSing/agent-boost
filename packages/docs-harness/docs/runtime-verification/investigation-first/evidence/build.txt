@@ -1,0 +1,77 @@
+Initial regression: DSH brief 1197 bytes exceeded 1024. Antigravity routing changed vs approved digest (10 installer failures). Expanded procedure then exceeded Pi 1200 bytes.
+Final build: npm run build (root), exit 0.
+ℹ tests 62
+ℹ suites 0
+ℹ pass 62
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 17764.86275
+ℹ tests 48
+ℹ suites 0
+ℹ pass 48
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 5603.526125
+{"name":"runner-only","pass":true}
+{"name":"codex-fast","pass":true}
+{"name":"codex-docs","pass":true}
+{"name":"codex-rollback","pass":true}
+{"name":"codex-edit","pass":true}
+{"name":"claude-fast","pass":true}
+{"name":"claude-docs","pass":true}
+{"name":"claude-rollback","pass":true}
+{"name":"claude-edit","pass":true}
+{"name":"invalid-.codex/hooks.json","pass":true}
+{"name":"invalid-.codex/config.toml","pass":true}
+{"name":"invalid-.claude/settings.json","pass":true}
+{"name":"invalid-.claude.json","pass":true}
+{"name":"invalid-.gemini/config/hooks.json","pass":true}
+{"name":"invalid-.dsh/cordis.patch.yml","pass":true}
+{"name":"linked-dir","pass":true}
+{"name":"linked-file","pass":true}
+{"name":"unsafe-id","pass":true}
+{"name":"disabled-session","pass":true}
+{"name":"disabled-stop","pass":true}
+{"name":"dsh","pass":true}
+{"name":"antigravity","pass":true}
+{"name":"pi","pass":true}
+{"name":"qoder","pass":true}
+{"name":"zcode","pass":true}
+{"name":"dsh-single-fast","pass":true}
+{"name":"dsh-single-docs","pass":true}
+{"name":"antigravity-single-fast","pass":true}
+{"name":"antigravity-single-docs","pass":true}
+{"name":"shared-stop-script","pass":true}
+{"name":"legacy-stop","pass":true}
+{"name":"legacy-fast","pass":true}
+{"name":"missing-docs-payload","pass":true}
+PASS clean install, simulated selection, real MCP and SessionStart
+PASS disabled legacy stays disabled
+PASS simulator rejects duplicate providers, hooks and substituted code
+PASS interrupted baseline write and recovery
+PASS clean install, simulated selection, real MCP and SessionStart
+PASS disabled legacy stays disabled
+PASS simulator rejects duplicate providers, hooks and substituted code
+PASS interrupted baseline write and recovery
+PASS implicit legacy and rollback by id
+PASS explicit legacy and rollback by id
+PASS migrate both then remove fast
+PASS migrate both then remove docs
+PASS legacy discovered after managed install
+PASS same-build standalone install cannot be adopted, even when disabled
+PASS dual install with unmanaged candidate and handwritten routing
+PASS handwritten target rule alone prevents takeover
+PASS invalid JSON
+PASS unknown plugins shape
+PASS unknown enabled value
+PASS interrupted migration and retry
+PASS protect later edits to config
+PASS protect later edits to rules
+----------------------------------------------------------------------
+Ran 644 tests in 139.834s
+
+OK
