@@ -73,6 +73,24 @@ Maintainers can run `python3 -IBS integration/fast-cutover.py "$cache"` in a ful
 
 ---
 
+## Downstream Registry & Docs Harness Usage Metrics
+
+Both root-level tools are standalone, zero-dependency, and manually invoked (never injected into agent sessions). The registry lives at `$HOME/.agent-fast-downstreams/projects.json` (private `0600`, empty by default, no auto-discovery).
+
+```sh
+npm run --silent downstream -- add my-app --path /absolute/path/to/repo --group core
+npm run --silent downstream -- list
+npm run --silent downstream -- status --group core
+npm run --silent downstream -- remove my-app
+
+npm run --silent metrics -- overview --days 30
+npm run --silent metrics -- project my-app --from 2026-12-01 --to 2026-12-31 --json
+```
+
+`metrics` is strictly read-only over `.docs-harness/usage/YYYY-MM.jsonl` (`docs-harness/usage-event/v1`) for registered projects, reporting command distribution, exit codes, latency median/P95, asset-check pass rates, and warning/hit ratios. JSON output anonymizes project names as `P1`, `P2`, … unless `--include-names` is passed. Run `npm run test:registry && npm run test:metrics` to execute their unit tests.
+
+---
+
 ## Read-Only Diagnostics
 
 Run from a trusted monorepo root. Node 24 and Python 3.12 are recommended for full checks; install dependencies and build per [Verifying from the Root](#verifying-from-the-root) first. Diagnostics run only on manual invocation, never inject into agent sessions, never install or repair files, and do not accept installer flags.

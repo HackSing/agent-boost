@@ -67,6 +67,22 @@ node "$fast/dist/agent-fast.mjs" doctor
 
 维护者可在含旧提交的 POSIX 完整检出中运行 `python3 -IBS integration/fast-cutover.py "$cache"`。将 `cache` 设为已备齐新旧两版依赖的离线 npm 缓存目录。测试在临时克隆、独立 HOME 和 npm prefix 中验证当前已提交的 HEAD、旧产物保留、链接切换和 MCP 握手。
 
+## 下游项目登记与 Docs Harness 用量报表
+
+两个根目录工具均为零依赖独立入口，仅手动调用，不注入会话。清单保存在 `$HOME/.agent-fast-downstreams/projects.json`（私有权限 `0600`，默认为空，不做自动发现）。
+
+```sh
+npm run --silent downstream -- add my-app --path /absolute/path/to/repo --group core
+npm run --silent downstream -- list
+npm run --silent downstream -- status --group core
+npm run --silent downstream -- remove my-app
+
+npm run --silent metrics -- overview --days 30
+npm run --silent metrics -- project my-app --from 2026-12-01 --to 2026-12-31 --json
+```
+
+`metrics` 只读汇总已登记项目的 `.docs-harness/usage/YYYY-MM.jsonl`（`docs-harness/usage-event/v1`），输出命令分布、退出码、耗时中位/P95、资产检查通过率及告警/命中比例。`--json` 默认将项目匿名化为 `P1`、`P2`……，需要原名时显式加 `--include-names`。运行 `npm run test:registry && npm run test:metrics` 可执行对应单测。
+
 ## 只读诊断
 
 在可信合仓根目录运行。完整检查建议使用 Node 24 和 Python 3.12，先按[从根目录验证](#从根目录验证)安装依赖并构建。诊断仅在手动调用时运行，不注入会话。它不安装、不修复，也不接受安装器的参数。

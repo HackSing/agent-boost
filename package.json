@@ -3,6 +3,10 @@
   "private": true,
   "scripts": {
     "host": "node installer/cli.mjs",
+    "downstream": "node downstream/cli.mjs",
+    "metrics": "node metrics/cli.mjs",
+    "test:registry": "node --test downstream/test/*.test.mjs",
+    "test:metrics": "node --test metrics/test/*.test.mjs",
     "diagnose": "node diagnostics/cli.mjs",
     "test:diagnostics": "node --test diagnostics/test/*.test.mjs && node integration/diagnostics/run.mjs",
     "test:installer": "node --test installer/test/*.test.mjs",
