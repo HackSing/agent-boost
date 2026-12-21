@@ -1,5 +1,16 @@
 import fs from 'node:fs'
-import { join } from 'node:path'
+import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
+
+const IS_WIN = process.platform === 'win32'
+const OPEN_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0)
+
+function isUnc(path) {
+  return typeof path === 'string' && /^[/\\]{2}/.test(path)
+}
+
+function normKey(path) {
+  return IS_WIN ? path.toLowerCase() : path
+}
 
 function reason(error) {
   if (['EPERM', 'EACCES'].includes(error.code)) return '无权限'
@@ -19,11 +30,11 @@ function inspect(path, directory) {
 function read(path, consume) {
   const before = inspect(path, false)
   if (!before) return false
-  const fd = fs.openSync(path, fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK | fs.constants.O_RDONLY)
+  const fd = fs.openSync(path, OPEN_FLAGS)
   try {
     const stat = fs.fstatSync(fd)
     if (stat.dev !== before.dev || stat.ino !== before.ino || stat.nlink !== 1 ||
-        fs.realpathSync.native(path) !== path) throw Object.assign(new Error(), { code: 'ELOOP' })
+        normKey(fs.realpathSync.native(path)) !== normKey(resolve(path))) throw Object.assign(new Error(), { code: 'ELOOP' })
     consume(fd, stat.size)
     return true
   } finally {
@@ -72,22 +83,26 @@ export function scan(root, seen, accept) {
     info.issues[label] = (info.issues[label] ?? 0) + 1
   }
   try {
-    let path = ''
-    let stat
-    for (const part of root.slice(1).split('/')) {
-      path += '/' + part
+    if (!root || isUnc(root) || !isAbsolute(root)) return { ...info, unavailable: '不安全链接或类型' }
+    const normalized = resolve(root)
+    const { root: fsRoot } = parse(normalized)
+    let path = fsRoot
+    let stat = inspect(path, true)
+    if (!stat) return { ...info, unavailable: '目录缺失' }
+    for (const part of relative(fsRoot, normalized).split(sep).filter(Boolean)) {
+      path = join(path, part)
       stat = inspect(path, true)
       if (!stat) return { ...info, unavailable: '目录缺失' }
     }
     const key = stat.dev + '/' + stat.ino
     if (seen.has(key)) return { ...info, unavailable: '重复目录' }
     seen.add(key)
-    const docs = join(root, '.docs-harness')
+    const docs = join(normalized, '.docs-harness')
     if (!inspect(docs, true)) return { ...info, logging: '无配置' }
     info.logging = config(join(docs, 'config.json'))
     const usage = join(docs, 'usage')
     if (!inspect(usage, true)) return info
-    if (fs.realpathSync.native(usage) !== usage) return { ...info, unavailable: '路径异常' }
+    if (normKey(fs.realpathSync.native(usage)) !== normKey(usage)) return { ...info, unavailable: '路径异常' }
     const decoder = new TextDecoder('utf8', { fatal: true })
     for (const file of fs.readdirSync(usage).sort()) {
       if (!/^\d{4}-(0[1-9]|1[012])\.jsonl$/.test(file)) continue

@@ -178,8 +178,8 @@ _UNEDITED_HOLD_RE = re.compile(r"(?:尚未改动|尚未改代码|先别改代码
 _NEGATED_EDIT_RE = re.compile(r"(?:不做任何.{0,6}改动|无需修改|暂不修改|仅做只读|只读盘点|只读排查|这是一次误触发)")
 _PLAN_PROPOSAL_RE = re.compile(
     r"(?m)(?:^(?:#{1,4}\s*|\*\*|[-*]\s*\*\*|\d+[.、]\s*\*\*).*?(?:修复方案|治本方案|治本修复|改造方案|重构方案|"
-    r"实施方案|落地方案|方案修订建议|建议修复|下一步怎么治本|一次性根治|系统性.{0,4}治本|具体改动与|修法建议|"
-    r"fix\s+plan|remediation\s+plan)|(?:修复方案|治本方案|建议修复方式)[：:])",
+    r"实施方案|落地方案|方案修订建议|方案(?:对比|选型|评估)|建议修复|下一步怎么治本|一次性根治|系统性.{0,4}治本|具体改动与|修法建议|"
+    r"fix\s+plan|remediation\s+plan)|(?:修复方案|治本方案|建议修复方式|方案(?:对比|选型|评估))[：:])",
     re.IGNORECASE,
 )
 _ROOT_CAUSE_RE = re.compile(r"(?:已定位根因|定位.{0,6}根因|(?:底层|系统性)根因|根因(?:是|在|出在|如下|汇总|分析|定位)|真正(?:的)?元凶|排查结论)")
@@ -536,13 +536,16 @@ def _default_diag_log_path() -> Path | None:
 
 def _write_diag_log(
     log_path: Path | None, *, dialect: str, termination_reason: str,
-    session_key: str, decision: str, reason_code: str, started_perf: float,
+    session_key: str, decision: str, reason_code: str, started_perf: float, error_type: str = "",
 ) -> None:
-    _gate.write_diag_record(log_path, {
+    rec: dict[str, Any] = {
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "dialect": dialect,
         "termination_reason": termination_reason[:40], "session_hash": _session_hash(session_key),
         "decision": decision, "reason_code": reason_code, "duration_ms": round((time.perf_counter() - started_perf) * 1000.0, 2),
-    })
+    }
+    if error_type:
+        rec["error_type"] = error_type[:40]
+    _gate.write_diag_record(log_path, rec)
 
 def _session_hash(session_key: str) -> str:
     return hashlib.sha256(session_key.encode("utf-8", errors="replace")).hexdigest()[:12] if session_key else ""
@@ -673,7 +676,7 @@ def evaluate_stop(
     return result
 
 def main() -> int:
-    started, dialect, term, skey, code, is_pre, result = time.perf_counter(), "unknown", "", "", "invalid_payload", False, {}
+    started, dialect, term, skey, code, is_pre, error_type, result = time.perf_counter(), "unknown", "", "", "invalid_payload", False, "", {}
     try:
         raw = sys.stdin.read()
         payload = json.loads(raw) if raw.strip() else {}
@@ -684,12 +687,12 @@ def main() -> int:
             else:
                 term = str(payload.get("terminationReason") or "")
                 result, dialect, skey, code = _evaluate_stop_detailed(payload, fallback_cwd=os.getcwd())
-    except Exception:
-        result, code = {}, "runtime_error"
+    except Exception as exc:
+        result, code, error_type = {}, "runtime_error", type(exc).__name__
     if is_pre:
         _gate.write_pre_tool_diag_log(_gate.default_pre_tool_log_path(), event="PreToolUse", dialect=dialect, session_key=skey, decision="deny" if result else "pass", reason_code=code, started_perf=started)
     else:
-        _write_diag_log(_default_diag_log_path(), dialect=dialect, termination_reason=term, session_key=skey, decision=str(result.get("decision") or "pass"), reason_code=code, started_perf=started)
+        _write_diag_log(_default_diag_log_path(), dialect=dialect, termination_reason=term, session_key=skey, decision=str(result.get("decision") or "pass"), reason_code=code, started_perf=started, error_type=error_type)
     sys.stdout.write(json.dumps(result, ensure_ascii=False))
     return 0
 

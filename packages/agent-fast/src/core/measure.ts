@@ -82,6 +82,134 @@ export const observe = new AsyncLocalStorage<
   (kind: string, values: Readonly<Row>) => void
 >();
 
+const WIN_HOSTS = ["codex", "antigravity", "claude", "dsh", "dsh_mcp", "pi"];
+const WIN_FIELDS = new Set<Field>([
+  "planned",
+  "executed",
+  "failed",
+  "passed",
+  "cancelled",
+  "skipped",
+  "cacheLookup",
+  "cacheHit",
+  "outputBytes",
+  "error",
+  "rejected",
+  "timeout",
+  "exitNonzero",
+  "incomplete",
+  "unknown",
+  "returned",
+  "rawBytes",
+  "defaultBytes",
+  "foldedBytes",
+  "pageBytes",
+  "pageUnique",
+  "pageBody",
+]);
+const MAX_LEDGER_BYTES = 8388608;
+
+function isUncWin(p: string) {
+  return /^[/\\]{2}/.test(p);
+}
+
+function winBaseDir() {
+  const local =
+    process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+  return path.resolve(local, "agent-fast");
+}
+
+function safeWinRegularFile(filePath: string, limit: number) {
+  if (!filePath || isUncWin(filePath) || !path.isAbsolute(filePath)) return;
+  const s = fs.lstatSync(filePath, { throwIfNoEntry: false });
+  if (!s || !s.isFile() || s.isSymbolicLink() || s.nlink !== 1 || s.size > limit)
+    return;
+  if (fs.realpathSync.native(filePath).toLowerCase() !== path.resolve(filePath).toLowerCase())
+    return;
+  return s;
+}
+
+function permitWindows(host: string, kind: string) {
+  if (!WIN_HOSTS.includes(host) || !kinds.includes(kind)) return;
+  const baseDir = winBaseDir();
+  if (isUncWin(baseDir)) return;
+  const cfgPath = path.join(baseDir, "stats-config.json");
+  const cfgStat = safeWinRegularFile(cfgPath, 16384);
+  if (!cfgStat) return;
+  const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+  if (!cfg || cfg.version !== 1 || cfg.enabled !== true) return;
+  if (Array.isArray(cfg.hosts) && !cfg.hosts.includes(host)) return;
+  const statsDir = path.join(baseDir, "stats-v1");
+  const dirStat = fs.lstatSync(statsDir, { throwIfNoEntry: false });
+  if (dirStat && (!dirStat.isDirectory() || dirStat.isSymbolicLink())) return;
+  if (!dirStat) fs.mkdirSync(statsDir, { recursive: true });
+  if (fs.realpathSync.native(statsDir).toLowerCase() !== path.resolve(statsDir).toLowerCase())
+    return;
+  const shard = new Date().toISOString().slice(0, 7) + ".jsonl";
+  return {
+    win: true as const,
+    scope: "win:" + host,
+    cfgPath,
+    statsDir,
+    file: path.join(statsDir, shard),
+    stamp: fs.statSync(cfgPath, { bigint: true }).ctimeNs,
+  };
+}
+
+function flushWindows(
+  a: NonNullable<ReturnType<typeof permitWindows>>,
+  host: string,
+  kind: string,
+  t: number,
+  row: Row,
+) {
+  try {
+    const curCfg = safeWinRegularFile(a.cfgPath, 16384);
+    if (!curCfg || fs.statSync(a.cfgPath, { bigint: true }).ctimeNs !== a.stamp)
+      throw Error();
+    const existing = fs.lstatSync(a.file, { throwIfNoEntry: false });
+    if (
+      existing &&
+      (!existing.isFile() ||
+        existing.isSymbolicLink() ||
+        existing.nlink !== 1 ||
+        existing.size >= MAX_LEDGER_BYTES)
+    )
+      throw Error();
+    const cleanRow: Record<string, number> = {};
+    for (const [k, v] of Object.entries(row)) {
+      if (WIN_FIELDS.has(k as Field) && typeof v === "number" && Number.isSafeInteger(v) && v >= 0) {
+        cleanRow[k] = v;
+      }
+    }
+    const lost = drops.get(a.scope) ?? 0;
+    const line =
+      JSON.stringify({
+        v: 1,
+        platform: "win32",
+        priorDrops: lost,
+        minute: Math.floor(Date.now() / 60000),
+        host,
+        kind,
+        us: Math.round((performance.now() - t) * 1000),
+        ...cleanRow,
+      }) + "\n";
+    const flags = fs.constants.O_APPEND | fs.constants.O_WRONLY | fs.constants.O_CREAT | (fs.constants.O_NOFOLLOW ?? 0);
+    const fd = fs.openSync(a.file, flags);
+    try {
+      const s = fs.fstatSync(fd);
+      if (!s.isFile() || s.nlink !== 1 || s.size >= MAX_LEDGER_BYTES) throw Error();
+      if (fs.writeSync(fd, line) !== Buffer.byteLength(line)) throw Error();
+      drops.delete(a.scope);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    if (drops.size < 64 || drops.has(a.scope))
+      drops.set(a.scope, (drops.get(a.scope) ?? 0) + 1);
+  }
+}
+
 const home = os.homedir(),
   base = path.join(home, ".local/share/agent-fast"),
   dir = base + "/stats-v1";
@@ -180,6 +308,16 @@ function start(host: string, cwd: string, kind: string) {
       process.argv[5] === "--deadline-ms"
         ? Number(process.argv[6]) - Number(process.hrtime.bigint() / 1000000n)
         : Infinity;
+    if (process.platform === "win32") {
+      const w = permitWindows(host, kind);
+      if (!w) return;
+      return {
+        row,
+        end() {
+          flushWindows(w, host, kind, t, row);
+        },
+      };
+    }
     if (left() < 60) return;
     const a = permit(host, cwd, kind);
     if (!a) return;

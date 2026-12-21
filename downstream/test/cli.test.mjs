@@ -7,6 +7,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 const cli = fileURLToPath(new URL('../cli.mjs', import.meta.url))
+const HAS_POSIX = process.platform !== 'win32' && typeof process.getuid === 'function'
 
 function fixture(t) {
   const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'registry-')))
@@ -69,8 +70,10 @@ test('read-only metadata, stale paths, edits and unregister', t => {
   a.run('add', 'one', '--path', temp)
   fs.rmdirSync(temp)
   assert.equal(a.run('status')[0].state, 'missing')
-  fs.symlinkSync(project, temp)
-  assert.equal(a.run('status')[0].state, 'invalid')
+  if (HAS_POSIX) {
+    fs.symlinkSync(project, temp)
+    assert.equal(a.run('status')[0].state, 'invalid')
+  }
   a.run('update', 'one', '--path', project, '--group', 'blue')
   const stamp = fs.statSync(a.file).mtimeMs
   assert.deepEqual(a.run('status', 'one', '--group', 'blue'), [{
@@ -87,12 +90,12 @@ test('invalid input, duplicate aliases, corrupt data and concurrent writer fail 
   const { a, dir, root } = fixture(t)
   const project = dir('p')
   const alias = join(root, 'alias')
-  fs.symlinkSync(project, alias)
+  if (HAS_POSIX) fs.symlinkSync(project, alias)
   a.run('add', 'one', '--path', project)
   const original = fs.readFileSync(a.file)
-  assert.equal(fs.statSync(a.file).mode & 0o777, 0o600)
+  if (HAS_POSIX) assert.equal(fs.statSync(a.file).mode & 0o777, 0o600)
   a.fail('add', 'one', '--path', dir('other'))
-  a.fail('add', 'two', '--path', alias)
+  if (HAS_POSIX) a.fail('add', 'two', '--path', alias)
   a.fail('update', 'one', '--path', join(root, 'missing'))
   a.fail('update', 'one', '--group', 'a', '--group', 'b')
   a.fail('remove', 'none')
@@ -110,15 +113,17 @@ test('invalid input, duplicate aliases, corrupt data and concurrent writer fail 
     a.fail('remove', 'one')
     assert.equal(fs.readFileSync(a.file, 'utf8'), bad)
   }
-  fs.unlinkSync(a.file)
-  const target = join(project, 'target')
-  fs.writeFileSync(target, original, { mode: 0o600 })
-  fs.symlinkSync(target, a.file)
-  a.fail('remove', 'one')
-  assert.deepEqual(fs.readFileSync(target), original)
+  if (HAS_POSIX) {
+    fs.unlinkSync(a.file)
+    const target = join(project, 'target')
+    fs.writeFileSync(target, original, { mode: 0o600 })
+    fs.symlinkSync(target, a.file)
+    a.fail('remove', 'one')
+    assert.deepEqual(fs.readFileSync(target), original)
+  }
 })
 
-test('unsafe directory, permissions and project overlap are rejected', t => {
+test('unsafe directory, permissions and project overlap are rejected', { skip: !HAS_POSIX }, t => {
   const { a, dir } = fixture(t)
   const project = dir('project')
   const storage = join(a.home, '.agent-fast-downstreams')

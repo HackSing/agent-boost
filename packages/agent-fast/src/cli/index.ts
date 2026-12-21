@@ -9,6 +9,7 @@ import {
   analyzeDshUsage,
   formatDshUsageReport,
 } from "../core/dsh-usage.js";
+import { runWindowsStats } from "../core/win-stats.js";
 import { runHookSessionStart } from "../transports/hook-bridge.js";
 import { runMcpEntry } from "../transports/mcp-entry.js";
 import {
@@ -457,6 +458,9 @@ export async function runMainCli(
   const rest = argv.slice(1);
 
   if (cmd === "stats") {
+    if (process.platform === "win32") {
+      return runWindowsStats(rest);
+    }
     const script = fileURLToPath(new URL("./fast_stats.py", import.meta.url));
     const result = spawnSync("/usr/bin/python3", ["-IBS", script, ...rest], {stdio:"inherit"});
     if (result.error) process.stderr.write("stats requires /usr/bin/python3 and the bundled reader.\n");

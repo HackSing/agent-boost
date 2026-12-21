@@ -85,9 +85,12 @@ npm run --silent downstream -- remove my-app
 
 npm run --silent metrics -- overview --days 30
 npm run --silent metrics -- project my-app --from 2026-12-01 --to 2026-12-31 --json
+npm run --silent metrics -- hosts --days 1 --json
 ```
 
-`metrics` is strictly read-only over `.docs-harness/usage/YYYY-MM.jsonl` (`docs-harness/usage-event/v1`) for registered projects, reporting command distribution, exit codes, latency median/P95, asset-check pass rates, and warning/hit ratios. JSON output anonymizes project names as `P1`, `P2`, … unless `--include-names` is passed. Run `npm run test:registry && npm run test:metrics` to execute their unit tests.
+`metrics` is strictly read-only over `.docs-harness/usage/YYYY-MM.jsonl` (`docs-harness/usage-event/v1`) for registered projects, reporting command distribution, exit codes, latency median/P95, asset-check pass rates, and warning/hit ratios. JSON output anonymizes project names as `P1`, `P2`, … unless `--include-names` is passed. The `hosts` subcommand reports separate read-only layers across Antigravity (unmapped conversations without a `Workspace:` marker stay in a dedicated bucket), Codex (`node:sqlite` with JSONL fallback), Orca, optional Windows Agent Fast counters, Docs Harness (registry by default, or explicit `--scan-dir ABS`), and global hook logs.
+
+On Windows, `agent-fast stats` reuses the existing `measure.ts` instrumentation and is **off by default**: manage it with `agent-fast stats enable | pause | clear | doctor | today | weekly [--json]` (anonymous numeric shards under `%LOCALAPPDATA%\agent-fast\stats-v1\YYYY-MM.jsonl`, with no paths, commands, or arguments; daily context/logs replay remain disabled on Windows, so byte deltas stay `null`). Run `npm run test:registry && npm run test:metrics` to execute their unit tests.
 
 ---
 

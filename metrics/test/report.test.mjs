@@ -103,7 +103,7 @@ test('按事件时刻跨月、重复计数、分组、退出分层、全局重�
   assert.deepEqual(snapshot(), before)
 })
 
-test('隔离坏行、未知版本、截断行、不可信链接、缺目录和区间缺失', t => {
+test('隔离坏行、未知版本、截断行、不可信链接、缺目录和区间缺失', { skip: process.platform === 'win32' }, t => {
   const { add, json, root } = setup(t)
   const usage = add('bad')
   fs.writeFileSync(join(usage,'2024-01.jsonl'), 'x\n'+row({ v:'PRIVATE' })+row({ ts:'bad' })+'x'.repeat(70000)+'\n{')
@@ -127,7 +127,7 @@ test('隔离坏行、未知版本、截断行、不可信链接、缺目录和�
   if (process.getuid()) assert.equal(json('project good --all').projects[0].source.issues['无权限'],1)
 })
 
-test('拒绝硬链接、配置链接和祖先目录替换，保留其他可读历史', t => {
+test('拒绝硬链接、配置链接和祖先目录替换，保留其他可读历史', { skip: process.platform === 'win32' }, t => {
   const { add, json, root } = setup(t)
   const a = add('one')
   const b = add('two')

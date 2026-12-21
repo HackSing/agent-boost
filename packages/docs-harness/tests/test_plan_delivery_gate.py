@@ -394,6 +394,52 @@ class PlanDeliveryGateTest(unittest.TestCase):
             {},
         )
 
+    def test_resolve_skips_urls_and_unc_and_normalizes_windows_file_uri(self) -> None:
+        from unittest import mock
+        from plan_delivery_gate import resolve_candidate_plan_paths
+
+        plan_file = self.repo / "docs" / "plans" / "win-uri-plan.md"
+        plan_file.parent.mkdir(parents=True, exist_ok=True)
+        plan_file.write_text("# Win URI Plan\n", encoding="utf-8")
+        # 1. URLs and UNC paths never trigger Path.is_dir() when no relative plan paths exist
+        with mock.patch.object(Path, "is_dir", side_effect=AssertionError("is_dir must not be called")):
+            res, hints = resolve_candidate_plan_paths(
+                [], [], extra_text="See https://github.com/org/repo and //bad-host/share/file"
+            )
+            self.assertEqual((res, hints), ([], []))
+        # 2. Even with a relative plan path, URLs/UNC paths are ignored and never probed,
+        #    while file:/// drive URIs resolve cleanly (POSIX & Windows-style)
+        checked: list[str] = []
+        orig_is_dir = Path.is_dir
+
+        def spy_is_dir(p: Path) -> bool:
+            checked.append(str(p))
+            if str(p).replace("\\", "/").startswith("//"):
+                raise AssertionError(f"UNC probed: {p}")
+            return orig_is_dir(p)
+
+        with mock.patch.object(Path, "is_dir", autospec=True, side_effect=spy_is_dir):
+            res2, hints2 = resolve_candidate_plan_paths(
+                ["docs/plans/win-uri-plan.md"],
+                [str(self.repo)],
+                extra_text="https://github.com/org/repo https://example.invalid/a //smb.invalid/share \\\\srv\\share",
+            )
+        self.assertEqual(res2, [plan_file.resolve()])
+        self.assertEqual(hints2, [])
+        self.assertFalse(any("github.com" in x or "smb.invalid" in x or "srv" in x for x in checked))
+        # 3. UNC raw path never crashes or probes network
+        res3, hints3 = resolve_candidate_plan_paths(["//smb.invalid/share/docs/plans/x.md"], [])
+        self.assertEqual(res3, [])
+        self.assertEqual(hints3, ["docs/plans/x.md"])
+        # 4. Windows file:/// drive URI strips the leading slash
+        win_uri_norm = resolve_candidate_plan_paths.__globals__["_norm"]("file:///d:/Project/repo/docs/plans/a.md")
+        self.assertEqual(win_uri_norm, "d:/Project/repo/docs/plans/a.md")
+        # 5. OSError from is_dir is safely contained (fail-safe False)
+        with mock.patch.object(Path, "is_dir", side_effect=OSError(53, "network path not found")):
+            res4, hints4 = resolve_candidate_plan_paths(["docs/plans/missing.md"], [str(self.repo)])
+        self.assertEqual(res4, [])
+        self.assertEqual(hints4, ["docs/plans/missing.md"])
+
     def test_antigravity_and_dsh_pre_tool_use_and_privacy_diag_log(self) -> None:
         plan_file = self.repo / "plans" / "agy-plan.md"
         plan_file.parent.mkdir(parents=True)

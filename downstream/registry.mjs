@@ -1,5 +1,32 @@
 import fs from 'node:fs'
-import { isAbsolute, join, resolve } from 'node:path'
+import { homedir } from 'node:os'
+import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
+
+const IS_WIN = process.platform === 'win32'
+const HAS_POSIX_UID = typeof process.getuid === 'function'
+
+function isUnc(value) {
+  return typeof value === 'string' && /^[/\\]{2}/.test(value)
+}
+
+function normKey(value) {
+  return IS_WIN ? value.toLowerCase() : value
+}
+
+function hasParentSegment(value) {
+  return value.split(/[/\\]/).includes('..')
+}
+
+function isNestedPath(parent, child) {
+  const p = normKey(parent)
+  const c = normKey(child)
+  const boundary = p.endsWith(sep) ? p : p + sep
+  return c === p || c.startsWith(boundary)
+}
+
+function safeRealpath(path) {
+  return fs.realpathSync.native(path)
+}
 
 function check(ok, message) {
   if (!ok) throw new Error(message)
@@ -15,14 +42,16 @@ function inspect(path) {
 }
 
 export function location() {
-  const home = process.env.HOME
-  check(clean(home) && isAbsolute(home) && !home.split('/').includes('..'), '需要绝对 HOME')
-  const real = fs.realpathSync.native(home)
-  const alias = process.platform === 'darwin' && /^\/(tmp|var)\//.test(home) &&
-    real === '/private' + resolve(home)
+  const rawHome = process.env.HOME || (IS_WIN ? (process.env.USERPROFILE || homedir()) : '')
+  check(clean(rawHome) && isAbsolute(rawHome) && !isUnc(rawHome) && !hasParentSegment(rawHome), '需要绝对 HOME')
+  const home = resolve(rawHome)
+  const real = safeRealpath(home)
+  const alias = process.platform === 'darwin' && /^\/(tmp|var)\//.test(rawHome) &&
+    real === '/private' + home
   const stat = inspect(real)
-  check((real === resolve(home) || alias) && real !== '/' && stat?.isDirectory() &&
-    stat.uid === process.getuid() && !(stat.mode & 0o022), 'HOME 不安全')
+  const rootPath = parse(real).root
+  check((normKey(real) === normKey(home) || alias) && normKey(real) !== normKey(rootPath) && stat?.isDirectory() &&
+    (!HAS_POSIX_UID || (stat.uid === process.getuid() && !(stat.mode & 0o022))), 'HOME 不安全')
   return join(real, '.agent-fast-downstreams', 'projects.json')
 }
 
@@ -42,12 +71,14 @@ function validate(data, dir) {
     check(clean(name) && !name.startsWith('-') && name === name.trim() &&
       (group === null || (clean(group) && !group.startsWith('-') && group === group.trim())),
     '名称或分组无效')
-    check(clean(path) && isAbsolute(path) && resolve(path) === path && path !== '/' &&
-      path !== dir && !path.startsWith(dir + '/') && !dir.startsWith(path + '/'), '项目路径无效或与清单重叠')
+    check(clean(path) && isAbsolute(path) && !isUnc(path) && normKey(resolve(path)) === normKey(path) &&
+      normKey(path) !== normKey(parse(path).root) &&
+      !isNestedPath(dir, path) && !isNestedPath(path, dir), '项目路径无效或与清单重叠')
+    const pkey = normKey(path)
     check(!names.has(name), '名称重复')
-    check(!paths.has(path), '路径重复')
+    check(!paths.has(pkey), '路径重复')
     names.add(name)
-    paths.add(path)
+    paths.add(pkey)
   }
   return data.projects
 }
@@ -55,9 +86,10 @@ function validate(data, dir) {
 function read(file, dir) {
   const stat = inspect(file)
   if (!stat) return []
-  check(stat.isFile() && stat.nlink === 1 && stat.uid === process.getuid() &&
-    !(stat.mode & 0o077), '清单文件不安全')
-  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW)
+  check(stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1 &&
+    (!HAS_POSIX_UID || (stat.uid === process.getuid() && !(stat.mode & 0o077))), '清单文件不安全')
+  check(normKey(safeRealpath(file)) === normKey(resolve(file)), '清单文件不安全')
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0))
   try {
     const source = new TextDecoder('utf8', { fatal: true }).decode(fs.readFileSync(fd))
     return validate(JSON.parse(source), dir)
@@ -78,8 +110,8 @@ function mutate(projects, { action, name, path, group }) {
   const item = action === 'add' ? projects.at(-1) : projects[index]
   if (group !== undefined) item.group = group
   if (path !== undefined) {
-    check(clean(path) && isAbsolute(path) && !path.split('/').includes('..'), '请提供绝对路径')
-    item.path = fs.realpathSync.native(path)
+    check(clean(path) && isAbsolute(path) && !isUnc(path) && !hasParentSegment(path), '请提供绝对路径')
+    item.path = safeRealpath(path)
     const target = inspect(item.path)
     check(target.isDirectory(), '项目必须是目录')
     for (const other of projects) {
@@ -104,8 +136,9 @@ export function registry(file, options) {
     fs.mkdirSync(dir, { mode: 0o700 })
   }
   const stat = inspect(dir)
-  check(stat.isDirectory() && stat.uid === process.getuid() && !(stat.mode & 0o077),
-    '清单目录不安全')
+  check(stat.isDirectory() && !stat.isSymbolicLink() &&
+    (!HAS_POSIX_UID || (stat.uid === process.getuid() && !(stat.mode & 0o077))),
+  '清单目录不安全')
   if (!writing) return read(file, dir)
 
   // The exclusive staging file also serializes read-modify-write across CLI processes.
@@ -130,19 +163,26 @@ export function registry(file, options) {
 
 export function status({ path }) {
   try {
-    let current = ''
-    for (const part of path.slice(1).split('/')) {
-      current += '/' + part
+    if (!path || isUnc(path) || !isAbsolute(path)) return { state: 'invalid' }
+    const normalized = resolve(path)
+    const { root } = parse(normalized)
+    let current = root
+    const parts = relative(root, normalized).split(sep).filter(Boolean)
+    const rootStat = inspect(current)
+    if (!rootStat) return { state: 'missing' }
+    if (!rootStat.isDirectory()) return { state: 'invalid' }
+    for (const part of parts) {
+      current = join(current, part)
       const stat = inspect(current)
       if (!stat) return { state: 'missing' }
       if (!stat.isDirectory()) return { state: 'invalid' }
     }
-    const git = inspect(join(path, '.git'))
-    const docs = inspect(join(path, '.docs-harness'))
+    const git = inspect(join(normalized, '.git'))
+    const docs = inspect(join(normalized, '.docs-harness'))
     return {
       state: 'directory',
       gitMarker: Boolean(git?.isFile() || git?.isDirectory()),
-      docsConfig: Boolean(docs?.isDirectory() && inspect(join(path, '.docs-harness/config.json'))?.isFile())
+      docsConfig: Boolean(docs?.isDirectory() && inspect(join(normalized, '.docs-harness/config.json'))?.isFile())
     }
   } catch (error) {
     return { state: 'unavailable', reason: error.code }

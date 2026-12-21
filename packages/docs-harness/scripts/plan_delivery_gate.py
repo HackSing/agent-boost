@@ -63,12 +63,39 @@ _BOT_PLAN_STRUCTURE_RE = re.compile(
     r"(?:(?:改动|修改|新增|拆分|重构|替换|移除)[^。\n]{0,24}(?:文件|模块|钩子|接口|路径|脚本|状态)|"
     r"(?:方案|步骤|阶段)\s*[1一①].{0,80}(?:方案|步骤|阶段)\s*[2二②])", re.S,
 )
-_ABS_DIR_RE = re.compile(r"""(?:file://)?(/(?:[^\s"'`<>|;()\[\]{},，。；：！？]+))""")
+_ABS_DIR_RE = re.compile(
+    r"""(?:file:///([A-Za-z]:[^\s"'`<>|;()\[\]{},，。；：！？]*)|file://(/(?!/)[^\s"'`<>|;()\[\]{},，。；：！？]*)|(?<![:/A-Za-z0-9_\\])(/(?!/|\\)[^\s"'`<>|;()\[\]{},，。；：！？]+)|(?<![A-Za-z0-9_])([A-Za-z]:[\\/][^\s"'`<>|;()\[\]{},，。；：！？]*))"""
+)
+
+
+def _is_unc_path(path_str: str) -> bool:
+    return str(path_str or "").replace("\\", "/").startswith("//")
+
+
+def _safe_is_dir(path: Path) -> bool:
+    if _is_unc_path(str(path)):
+        return False
+    try:
+        return path.is_dir()
+    except (OSError, ValueError):
+        return False
+
+
+def _safe_is_file(path: Path) -> bool:
+    if _is_unc_path(str(path)):
+        return False
+    try:
+        return path.is_file()
+    except (OSError, ValueError):
+        return False
 
 
 def _norm(path_str: str) -> str:
     raw = str(path_str or "").strip().strip("`\"'")
-    return (raw[7:] if raw.lower().startswith("file://") else raw).split("#", 1)[0].split("?", 1)[0].replace("\\", "/")
+    stripped = raw[7:] if raw.lower().startswith("file://") else raw
+    if re.match(r"^/[A-Za-z]:[\\/]", stripped):
+        stripped = stripped[1:]
+    return stripped.split("#", 1)[0].split("?", 1)[0].replace("\\", "/")
 
 def is_plan_artifact_path(path_str: str) -> bool:
     norm = _norm(path_str)
@@ -375,21 +402,40 @@ def verify_plan_paths(
 def resolve_candidate_plan_paths(
     raw_paths: list[str], base_dirs: list[str], *, extra_text: str = "",
 ) -> tuple[list[Path], list[str]]:
-    roots = [Path(d) for d in base_dirs if Path(d).is_dir()]
-    for m in _ABS_DIR_RE.finditer(extra_text or ""):
-        cand = Path(m.group(1).rstrip(".,;:!?)]}"))
-        parent = cand if cand.is_dir() else cand.parent
-        if parent.is_dir() and parent not in roots and len(roots) < 12:
-            roots.append(parent)
+    valid_norms = [_norm(raw) for raw in raw_paths]
+    valid_norms = [norm for norm in valid_norms if is_plan_artifact_path(norm)]
+    if not valid_norms:
+        return ([], [])
+    needs_roots = any(not _is_unc_path(norm) and not Path(norm).is_absolute() for norm in valid_norms)
+    roots: list[Path] = []
+    if needs_roots:
+        roots = [Path(d) for d in base_dirs if _safe_is_dir(Path(d))]
+        for m in _ABS_DIR_RE.finditer(extra_text or ""):
+            raw_dir = next((g for g in m.groups() if g), "").rstrip(".,;:!?)]}")
+            if not raw_dir or _is_unc_path(raw_dir):
+                continue
+            cand = Path(raw_dir)
+            parent = cand if _safe_is_dir(cand) else cand.parent
+            if _safe_is_dir(parent) and parent not in roots and len(roots) < 12:
+                roots.append(parent)
     resolved, hints, seen = [], [], set()
-    for raw in raw_paths:
-        norm = _norm(raw)
-        if not is_plan_artifact_path(norm):
+    for norm in valid_norms:
+        if _is_unc_path(norm):
+            suffix = relative_plan_suffix(norm)
+            if suffix and suffix not in hints:
+                hints.append(suffix)
             continue
         p = Path(norm)
-        found = p.resolve() if (p.is_absolute() and p.is_file()) else next(
-            ((r / norm).resolve() for r in roots if not p.is_absolute() and (r / norm).is_file()), None,
-        )
+        found: Path | None = None
+        try:
+            if p.is_absolute() and _safe_is_file(p):
+                found = p.resolve()
+            elif not p.is_absolute():
+                found = next(
+                    ((r / norm).resolve() for r in roots if _safe_is_file(r / norm)), None,
+                )
+        except (OSError, ValueError):
+            found = None
         if found is not None:
             c = _canon(found)
             if c not in seen:

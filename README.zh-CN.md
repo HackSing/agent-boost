@@ -79,9 +79,12 @@ npm run --silent downstream -- remove my-app
 
 npm run --silent metrics -- overview --days 30
 npm run --silent metrics -- project my-app --from 2026-12-01 --to 2026-12-31 --json
+npm run --silent metrics -- hosts --days 1 --json
 ```
 
-`metrics` 只读汇总已登记项目的 `.docs-harness/usage/YYYY-MM.jsonl`（`docs-harness/usage-event/v1`），输出命令分布、退出码、耗时中位/P95、资产检查通过率及告警/命中比例。`--json` 默认将项目匿名化为 `P1`、`P2`……，需要原名时显式加 `--include-names`。运行 `npm run test:registry && npm run test:metrics` 可执行对应单测。
+`metrics` 只读汇总已登记项目的 `.docs-harness/usage/YYYY-MM.jsonl`（`docs-harness/usage-event/v1`），输出命令分布、退出码、耗时中位/P95、资产检查通过率及告警/命中比例。`--json` 默认将项目匿名化为 `P1`、`P2`……，需要原名时显式加 `--include-names`。新增的 `hosts` 子命令支持在 Windows/macOS/Linux 分层只读汇总 Antigravity（缺少 `Workspace:` 标记的会话单列为 `(未归属项目)`）、Codex（Node 24+ 优先直读 SQLite，否则回退会话 JSONL）、Orca、Agent Fast Windows 本地匿名计数、Docs Harness（默认读登记清单，显式传 `--scan-dir ABS` 才扫描指定目录）与全局钩子日志。
+
+Windows 下 `agent-fast stats` 复用既有 `measure.ts` 统一埋点，**默认关闭**：可通过 `agent-fast stats enable | pause | clear | doctor | today | weekly [--json]` 显式启停与查看（数据位于 `%LOCALAPPDATA%\agent-fast\stats-v1\YYYY-MM.jsonl`，仅记匿名数字，不记路径、命令或参数；日常上下文注入与日志折叠回取在 Windows 未启用，相关字节差保持 `null`）。运行 `npm run test:registry && npm run test:metrics` 可执行对应单测。
 
 ## 只读诊断
 

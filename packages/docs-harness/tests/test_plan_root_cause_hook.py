@@ -389,6 +389,35 @@ class StopHookDecisionProposalTest(unittest.TestCase):
         self.assertTrue(state["inspected_code"])
         self.assertFalse(state["edited_code"])
 
+    def test_option_comparison_heading_triggers_plan_review_and_error_type_logged(self) -> None:
+        from unittest import mock
+        import plan_root_cause_hook as hook_mod
+
+        eval_reply = (
+            "### 2. 三个方案对比\n"
+            "- 方案 A：补一套跨平台只读汇总入口，低风险，覆盖会话 Token 与规范检查记录。\n"
+            "- 方案 B：在 A 基础上增加极简插件内部计数，补充单次调用耗时与缓存命中率。\n"
+            "- 方案 C：完整移植 macOS 统计套件，改造成本高且关键差值仍为空，不推荐。\n"
+            "请确认下一步选择哪一项后再开始改动。"
+        )
+        hit = self._eval_agy("agy_option_compare.jsonl", "评估一下要不要补 Windows 统计", eval_reply, "guard_opt_cmp.json")
+        self.assertEqual(hit["decision"], "continue")
+        self.assertIn("[Docs Harness 补查]", hit["reason"])
+
+        # runtime_error 记录异常类名但不泄漏异常消息或路径
+        err_log = self.tmp_dir / "stop-err.jsonl"
+        env = {**hook_mod.os.environ, "DOCS_HARNESS_HOOK_LOG": str(err_log)}
+        with mock.patch.dict(hook_mod.os.environ, env, clear=False), \
+             mock.patch.object(hook_mod, "_evaluate_stop_detailed", side_effect=OSError(53, "SECRET_PATH_XYZ")), \
+             mock.patch.object(hook_mod.sys, "stdin", new=mock.MagicMock(read=lambda: json.dumps({"hookEventName": "Stop", "terminationReason": "NO_TOOL_CALL"}))), \
+             mock.patch.object(hook_mod.sys, "stdout", new=mock.MagicMock()):
+            self.assertEqual(hook_mod.main(), 0)
+        raw = err_log.read_text(encoding="utf-8")
+        self.assertNotIn("SECRET_PATH_XYZ", raw)
+        rec = json.loads(raw.strip())
+        self.assertEqual(rec["reason_code"], "runtime_error")
+        self.assertEqual(rec["error_type"], "OSError")
+
     def test_dsh_native_plugin_steers_once_and_gates_orca_bot_plan_vs_dispatch(self) -> None:
         node = shutil.which("node")
         if not node:
