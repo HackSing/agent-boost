@@ -83,20 +83,33 @@ class HostHooksConfigTest(unittest.TestCase):
             self.assertEqual(second["changed"], [], f"{host} should be idempotent")
 
         self.assertTrue(canonical_hook_script_path(self.home).is_file())
-        # 验证保留原有字段
+        # 验证保留原有字段且不再写入全局 PreToolUse
         agy = json.loads((self.home / ".gemini" / "config" / "hooks.json").read_text(encoding="utf-8"))
         self.assertIn("other-hook", agy)
         self.assertIn("plan-root-cause-challenge", agy)
+        self.assertNotIn("PreToolUse", agy["plan-root-cause-challenge"])
 
         claude = json.loads((self.home / ".claude" / "settings.json").read_text(encoding="utf-8"))
         self.assertEqual(claude["language"], "zh")
-        self.assertIn("PreToolUse", claude["hooks"])
+        self.assertEqual(claude["hooks"]["PreToolUse"], [{"matcher": "Bash", "hooks": []}])
         self.assertEqual(len(claude["hooks"]["Stop"]), 1)
+
+        # 升级时自动平滑移除历史受管 PreToolUse，同时保留第三方 PreToolUse
+        claude["hooks"]["PreToolUse"].append({
+            "matcher": "Bash",
+            "hooks": [{"type": "command", "command": "python3 ~/.docs-harness/hooks/plan_root_cause_hook.py", "timeout": 10}],
+        })
+        (self.home / ".claude" / "settings.json").write_text(json.dumps(claude), encoding="utf-8")
+        pruned_res = install_host_hook("claude-code", ROOT, home_dir=self.home)
+        self.assertTrue(pruned_res["changed"])
+        claude_after = json.loads((self.home / ".claude" / "settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(claude_after["hooks"]["PreToolUse"], [{"matcher": "Bash", "hooks": []}])
 
         codex_res = install_host_hook("codex", ROOT, home_dir=self.home)
         self.assertTrue(any("hooks = false" in note for note in codex_res["notes"]))
         codex_cfg = json.loads((self.home / ".codex" / "hooks.json").read_text(encoding="utf-8"))
         self.assertEqual(codex_cfg["hooks"]["Stop"][0]["matcher"], "")
+        self.assertNotIn("PreToolUse", codex_cfg["hooks"])
         codex_cmd = codex_cfg["hooks"]["Stop"][0]["hooks"][0]["command"]
         codex_toml = (self.home / ".codex" / "config.toml").read_text(encoding="utf-8")
         self.assertIn(codex_command_hook_hash("stop", codex_cmd, timeout=10), codex_toml)
@@ -292,17 +305,18 @@ class UnifiedStopHookRuntimeTest(unittest.TestCase):
         return str(path)
 
     def test_antigravity_dialect_triggers_once_and_respects_continuation_active(self) -> None:
-        reply = (
-            "未验证，却断定框架不能取消。排查结论与修复方案：仓库旧注释说明底层 connect() 无法中断 15 秒超时，"
-            "建议修改配对控制器，先把 UI phase 提前改成 scanning 并丢弃过期回调，"
-            "分两步修改 lib/ble/pairing_controller.dart 并补充状态机单测。"
-            "这样无需改动底层蓝牙插件即可避免页面卡死。" * 2
-        )
+        plan_file = self.tmp_dir / "docs" / "plans" / "ble-timeout.md"
+        plan_file.parent.mkdir(parents=True)
+        plan_file.write_text("# BLE Timeout Plan\n", encoding="utf-8")
         tpath = self._write_jsonl("agy.jsonl", [
-            {"type": "USER_INPUT", "content": "<USER_REQUEST>\n配对页重扫卡住 15 秒，帮我看看怎么回事\n</USER_REQUEST>"},
-            {"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "read_file", "args": {"Path": '"lib/ble/pairing_controller.dart"'}}]},
-            {"type": "PLANNER_RESPONSE", "content": reply},
+            {"type": "USER_INPUT", "content": "<USER_REQUEST>\n配对页重扫卡住 15 秒，给个方案\n</USER_REQUEST>"},
+            {"type": "PLANNER_RESPONSE", "tool_calls": [
+                {"name": "read_file", "args": {"Path": '"lib/ble/pairing_controller.dart"'}},
+                {"name": "write_file", "args": {"Path": json.dumps(str(plan_file))}},
+            ]},
+            {"type": "PLANNER_RESPONSE", "content": "方案已写入 docs/plans/ble-timeout.md。"},
         ])
+        attest = self.tmp_dir / "attest_agy.json"
         first = evaluate_stop(
             {
                 "hookEventName": "Stop",
@@ -310,9 +324,10 @@ class UnifiedStopHookRuntimeTest(unittest.TestCase):
                 "fullyIdle": True,
                 "continuationActive": False,
                 "transcriptPath": tpath,
-                "lastUserInput": "配对页重扫卡住 15 秒，帮我看看怎么回事",
+                "lastUserInput": "配对页重扫卡住 15 秒，给个方案",
             },
             guard_cache_path=self.guard,
+            attestation_path=attest,
         )
         self.assertEqual(first, {"decision": "continue", "reason": ANTIGRAVITY_CHALLENGE_REASON})
         self.assertIn("Worked for", first["reason"])
@@ -325,9 +340,10 @@ class UnifiedStopHookRuntimeTest(unittest.TestCase):
                 "fullyIdle": True,
                 "continuationActive": True,
                 "transcriptPath": tpath,
-                "lastUserInput": "配对页重扫卡住 15 秒，帮我看看怎么回事",
+                "lastUserInput": "配对页重扫卡住 15 秒，给个方案",
             },
             guard_cache_path=self.tmp_dir / "guard_cont.json",
+            attestation_path=attest,
         )
         self.assertEqual(second, {})
 
@@ -363,13 +379,16 @@ class UnifiedStopHookRuntimeTest(unittest.TestCase):
 
     def test_antigravity_loop_guard_blocks_second_trigger_and_allows_new_user_turn(self) -> None:
         prompt = "排查一下为什么这里报错，怎么修比较好"
-        reply = "未验证，却断定框架不能取消。修复方案：定位到状态所有者层缺失去重判断，补充单点拦截与测试覆盖。" + ("详情。" * 50)
+        plan_file = self.tmp_dir / "docs" / "plans" / "err-fix.md"
+        plan_file.parent.mkdir(parents=True)
+        plan_file.write_text("# Error Fix Plan\n", encoding="utf-8")
         entries = [
             {"type": "USER_INPUT", "content": f"<USER_REQUEST>\n{prompt}\n</USER_REQUEST>"},
-            {"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "read_file", "args": {"Path": '"src/a.py"'}}]},
-            {"type": "PLANNER_RESPONSE", "content": reply},
+            {"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "write_file", "args": {"Path": json.dumps(str(plan_file))}}]},
+            {"type": "PLANNER_RESPONSE", "content": "已写入方案文件。"},
         ]
         tpath = self._write_jsonl("agy_guard.jsonl", entries)
+        attest = self.tmp_dir / "attest_guard.json"
         payload = {
             "hookEventName": "Stop",
             "terminationReason": "NO_TOOL_CALL",
@@ -379,19 +398,19 @@ class UnifiedStopHookRuntimeTest(unittest.TestCase):
             "transcriptPath": tpath,
             "lastUserInput": prompt,
         }
-        first = evaluate_stop(payload, guard_cache_path=self.guard)
+        first = evaluate_stop(payload, guard_cache_path=self.guard, attestation_path=attest)
         self.assertEqual(first, {"decision": "continue", "reason": ANTIGRAVITY_CHALLENGE_REASON})
-        second = evaluate_stop(payload, guard_cache_path=self.guard)
+        second = evaluate_stop(payload, guard_cache_path=self.guard, attestation_path=attest)
         self.assertEqual(second, {})
 
         # 同一会话内用户以完全相同的文本发起下一轮提问，因 last_user_idx 递增应重新允许触发 1 次
         entries.extend([
             {"type": "USER_INPUT", "content": f"<USER_REQUEST>\n{prompt}\n</USER_REQUEST>"},
-            {"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "read_file", "args": {"Path": '"src/b.py"'}}]},
-            {"type": "PLANNER_RESPONSE", "content": reply},
+            {"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "write_file", "args": {"Path": json.dumps(str(plan_file))}}]},
+            {"type": "PLANNER_RESPONSE", "content": "已更新方案文件。"},
         ])
         tpath = self._write_jsonl("agy_guard.jsonl", entries)
-        third = evaluate_stop(payload, guard_cache_path=self.guard)
+        third = evaluate_stop(payload, guard_cache_path=self.guard, attestation_path=attest)
         self.assertEqual(third, {"decision": "continue", "reason": ANTIGRAVITY_CHALLENGE_REASON})
 
     def test_claude_dialect_ignores_injected_challenge_user_message_and_blocks_repeat(self) -> None:
@@ -424,20 +443,24 @@ class UnifiedStopHookRuntimeTest(unittest.TestCase):
         self.assertEqual(res, {})
 
     def test_claude_dialect_handles_tool_result_user_blocks_and_fallback_loop_guard(self) -> None:
-        reply = "未验证，却断定框架不能取消。修复方案：通过新增重试队列和状态同步补丁绕过底层超时限制。" + ("详细步骤与影响说明。" * 28)
+        plan_file = self.tmp_dir / "docs" / "plans" / "claude-fix.md"
+        plan_file.parent.mkdir(parents=True)
+        plan_file.write_text("# Claude Fix Plan\n", encoding="utf-8")
+        reply = "方案已写入 docs/plans/claude-fix.md，请确认。"
         tpath = self._write_jsonl("claude.jsonl", [
             {"type": "user", "message": {"role": "user", "content": "给我一个修复方案，先别改代码"}},
             {"type": "assistant", "message": {"role": "assistant", "content": [
-                {"type": "tool_use", "name": "Read", "input": {"file_path": "src/service.py"}},
+                {"type": "tool_use", "name": "Write", "input": {"file_path": str(plan_file)}},
             ]}},
             # Claude JSONL 中 tool_result 也以 role=user 出现，不能覆盖人类提问
             {"type": "user", "message": {"role": "user", "content": [
-                {"type": "tool_result", "tool_use_id": "t1", "content": "def run(): pass"},
+                {"type": "tool_result", "tool_use_id": "t1", "content": "ok"},
             ]}},
             {"type": "assistant", "message": {"role": "assistant", "content": [
                 {"type": "text", "text": reply},
             ]}},
         ])
+        attest = self.tmp_dir / "attest_claude.json"
         payload = {
             "hook_event_name": "Stop",
             "session_id": "sess-1",
@@ -445,36 +468,39 @@ class UnifiedStopHookRuntimeTest(unittest.TestCase):
             "transcript_path": tpath,
             "last_assistant_message": reply,
         }
-        first = evaluate_stop(payload, guard_cache_path=self.guard)
+        first = evaluate_stop(payload, guard_cache_path=self.guard, attestation_path=attest)
         self.assertEqual(first, {"decision": "block", "reason": CHALLENGE_REASON})
         # 模拟桥接插件漏传 stop_hook_active=true：进程外防重兜底仍阻断第二次触发
-        second = evaluate_stop(payload, guard_cache_path=self.guard)
+        second = evaluate_stop(payload, guard_cache_path=self.guard, attestation_path=attest)
         self.assertEqual(second, {})
 
-    def test_codex_message_only_fallback_and_already_edited_skip(self) -> None:
-        proposal = "未验证，却断定框架不能取消。推荐方案：在控制器层缓存上一次状态并加定时器重试。" + ("改动步骤与验证路径。" * 28)
+    def test_codex_inline_summary_triggers_on_plan_and_skips_when_edited(self) -> None:
+        attest = self.tmp_dir / "attest_codex.json"
         res = evaluate_stop(
             {
                 "hook_event_name": "Stop",
                 "session_id": "codex-1",
                 "turn_id": "turn-1",
                 "stop_hook_active": False,
-                "last_assistant_message": proposal,
+                "last_assistant_message": "方案已创建。",
+                "turn_summary": {"created_plan": True, "edited_code": False},
             },
             guard_cache_path=self.guard,
+            attestation_path=attest,
         )
         self.assertEqual(res.get("decision"), "block")
 
-        edited_msg = "已完成修改，修复方案已落地并通过全部单测，退出码：0。" + ("改动列表说明。" * 30)
         res2 = evaluate_stop(
             {
                 "hook_event_name": "Stop",
                 "session_id": "codex-1",
                 "turn_id": "turn-2",
                 "stop_hook_active": False,
-                "last_assistant_message": edited_msg,
+                "last_assistant_message": "已完成修改并通过全部单测。",
+                "turn_summary": {"created_plan": True, "edited_code": True},
             },
             guard_cache_path=self.guard,
+            attestation_path=attest,
         )
         self.assertEqual(res2, {})
 
@@ -482,10 +508,13 @@ class UnifiedStopHookRuntimeTest(unittest.TestCase):
         home = self.tmp_dir / "home"
         install_host_hook("antigravity", ROOT, home_dir=home)
         script = canonical_hook_script_path(home)
+        plan_file = self.tmp_dir / "docs" / "plans" / "sub-fix.md"
+        plan_file.parent.mkdir(parents=True)
+        plan_file.write_text("# Sub Fix Plan\n", encoding="utf-8")
         tpath = self._write_jsonl("sub.jsonl", [
             {"type": "USER_INPUT", "content": "帮我出个修复方案"},
-            {"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "read_file", "args": {"Path": '"a.py"'}}]},
-            {"type": "PLANNER_RESPONSE", "content": "未验证，却断定框架不能取消。修复方案：" + ("详细设计步骤。" * 40)},
+            {"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "write_file", "args": {"Path": json.dumps(str(plan_file))}}]},
+            {"type": "PLANNER_RESPONSE", "content": "方案已写入 docs/plans/sub-fix.md。"},
         ])
         proc = subprocess.run(
             [sys.executable, "-X", "utf8", str(script)],
@@ -497,6 +526,7 @@ class UnifiedStopHookRuntimeTest(unittest.TestCase):
                 "transcriptPath": tpath,
                 "lastUserInput": "帮我出个修复方案",
             }, ensure_ascii=False),
+            env={**os.environ, "DOCS_HARNESS_PLAN_ATTESTATION_FILE": str(self.tmp_dir / "sub_attest.json"), "DOCS_HARNESS_HOOK_LOG": "off", "TMPDIR": str(self.tmp_dir)},
             text=True,
             encoding="utf-8",
             capture_output=True,

@@ -18,9 +18,6 @@ DSH_PLUGIN_SOURCE_NAME = "dsh_root_cause_plugin.mjs"
 DSH_PLUGIN_REL_NAME = "./docs-harness/stop-hook-plugin.mjs"
 DSH_PLUGIN_TIMEOUT_MS = 10_000
 DELIVERY_GATE_SCRIPT_NAME = "plan_delivery_gate.py"
-CODEX_PRE_TOOL_MATCHER = "Bash|exec_command|shell|shell_command|exec"
-CLAUDE_PRE_TOOL_MATCHER = "Bash"
-ANTIGRAVITY_PRE_TOOL_MATCHER = "run_command"
 
 
 def codex_event_handler(

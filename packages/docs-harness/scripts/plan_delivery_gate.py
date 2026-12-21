@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""方案产物识别、SHA-256 复核凭证、PreToolUse 交付门禁与 Orca 主对话精细分流。"""
+"""方案产物确定性识别、内容 SHA-256 复核凭证、交付前门禁与 Orca 主对话分流。"""
 
 from __future__ import annotations
 
@@ -8,11 +8,11 @@ import json
 import os
 import re
 import shlex
-import subprocess
 import tempfile
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 ATTESTATION_ENV = "DOCS_HARNESS_PLAN_ATTESTATION_FILE"
 PRE_TOOL_LOG_ENV = "DOCS_HARNESS_PRE_TOOL_LOG"
@@ -26,6 +26,7 @@ PENDING_MAX_ENTRIES = 128
 EXCLUDED_PLAN_BASENAMES = frozenset({
     "readme.md", "changelog.md", "todo.md", "index.md", "codemap.md", "license.md", "contributing.md",
 })
+_NON_CODE_DRAFT_RE = re.compile(r"(^|/)\.docs-harness/(inputs|tasks|reports)/", re.I)
 _NON_PLAN_ARTIFACT_RE = re.compile(r"(mockup|wireframe|prototype|visual[_-]?preview|ui[_-]?preview|walkthrough|screenshot)", re.I)
 _EXCLUDED_PLAN_PREFIX_RE = re.compile(r"(^|/)(tests?|__tests__|fixtures|testdata|mocks|examples|node_modules|\.git)/", re.I)
 _PLAN_SUFFIX_RE = re.compile(
@@ -50,18 +51,6 @@ _SHELL_WRAPPER_RE = re.compile(r"^(?:.*/|\\)?(?:ba|z|da|a)?sh(?:\.exe)?$", re.I)
 _SHELL_SEG_SPLIT_RE = re.compile(r"\s*(?:&&|\|\||;|\n)\s*")
 _ORCA_DISPATCH_CMD_RE = re.compile(
     r"\borca(?:-(?:dev|ide|cli))?\s+(?:orchestration\s+(?:worker-start|send\b(?=.*--to\b))|worktree\s+create\b|bot\s+work\b)", re.I,
-)
-_BOT_DISPATCH_REPLY_RE = re.compile(
-    r"(?:已派发|已派给|已启动|已安排|已转交|已通知|已委派|已拉起|已分发|等待.{0,8}回报|完成后.{0,8}汇报|稍后汇总)", re.I,
-)
-_BOT_PLAN_DELIVERY_RE = re.compile(
-    r"(?m)(?:^(?:#{1,4}\s*|\*\*|[-*]\s*\*\*|\d+[.、]\s*\*\*).*?(?:修复方案|治本方案|治本修复|改造方案|重构方案|"
-    r"实施方案|落地方案|方案汇总|方案结论|方案评审|最终方案|根因分析|根因与方案|具体改动|修改方案|fix\s+plan|remediation\s+plan)"
-    r"|(?:修复方案|治本方案|方案结论|根因是|根因在|建议方案)[：:])", re.I,
-)
-_BOT_PLAN_STRUCTURE_RE = re.compile(
-    r"(?:(?:改动|修改|新增|拆分|重构|替换|移除)[^。\n]{0,24}(?:文件|模块|钩子|接口|路径|脚本|状态)|"
-    r"(?:方案|步骤|阶段)\s*[1一①].{0,80}(?:方案|步骤|阶段)\s*[2二②])", re.S,
 )
 _ABS_DIR_RE = re.compile(
     r"""(?:file:///([A-Za-z]:[^\s"'`<>|;()\[\]{},，。；：！？]*)|file://(/(?!/)[^\s"'`<>|;()\[\]{},，。；：！？]*)|(?<![:/A-Za-z0-9_\\])(/(?!/|\\)[^\s"'`<>|;()\[\]{},，。；：！？]+)|(?<![A-Za-z0-9_])([A-Za-z]:[\\/][^\s"'`<>|;()\[\]{},，。；：！？]*))"""
@@ -97,6 +86,7 @@ def _norm(path_str: str) -> str:
         stripped = stripped[1:]
     return stripped.split("#", 1)[0].split("?", 1)[0].replace("\\", "/")
 
+
 def is_plan_artifact_path(path_str: str) -> bool:
     norm = _norm(path_str)
     if not norm or norm.rsplit("/", 1)[-1].lower() in EXCLUDED_PLAN_BASENAMES:
@@ -106,9 +96,19 @@ def is_plan_artifact_path(path_str: str) -> bool:
         return False
     return not ("brain/" in m.group(1).lower() and _NON_PLAN_ARTIFACT_RE.search(norm.rsplit("/", 1)[-1]))
 
+
+def is_non_code_doc_path(path_str: str) -> bool:
+    """草稿目录或标准项目索引文档（如 docs/INDEX.md、CHANGELOG.md），不视为业务代码改动。"""
+    norm = _norm(path_str)
+    if not norm:
+        return False
+    return bool(_NON_CODE_DRAFT_RE.search(norm) or norm.rsplit("/", 1)[-1].lower() in EXCLUDED_PLAN_BASENAMES)
+
+
 def relative_plan_suffix(path_str: str) -> str:
     m = _PLAN_SUFFIX_RE.search(_norm(path_str))
     return m.group(1).lstrip("/") if m else ""
+
 
 def extract_plan_paths_from_text(text: str) -> list[str]:
     found: list[str] = []
@@ -118,6 +118,7 @@ def extract_plan_paths_from_text(text: str) -> list[str]:
             found.append(raw)
     return found
 
+
 def extract_patch_paths(patch_text: str) -> list[str]:
     paths: list[str] = []
     for m in _PATCH_FILE_RE.finditer(patch_text or ""):
@@ -126,11 +127,16 @@ def extract_patch_paths(patch_text: str) -> list[str]:
             paths.append(item)
     return paths
 
+
 def extract_shell_plan_writes(cmd: str) -> tuple[bool, list[str], list[str]]:
     if not cmd or not isinstance(cmd, str):
         return (False, [], [])
     written, read_only = [], []
-    is_write = bool(_HARNESS_PLAN_WRITE_RE.search(cmd) and "--dry-run" not in cmd)
+    if _HARNESS_PLAN_WRITE_RE.search(cmd):
+        calls = plan_invocations(cmd)
+        # Inputs and redirects around a preflight aren't written plans.
+        return bool(calls), _named_plan_paths(calls), []
+    is_write = False
     for m in _SHELL_REDIRECT_RE.finditer(cmd):
         cand = _norm(m.group(1))
         if is_plan_artifact_path(cand) and cand not in written:
@@ -188,6 +194,73 @@ def _flag_value(tokens: list[str], *flags: str) -> str:
     return ""
 
 
+def plan_invocations(cmd: str) -> list[list[str]]:
+    """Recognize executable Harness writes, excluding help, dry runs and mentions."""
+    if not _HARNESS_PLAN_WRITE_RE.search(cmd):
+        return []
+    calls = []
+    for tokens in _split_shell_segments(cmd):
+        if re.fullmatch(r"(?:python[\d.]*|py)(?:\.exe)?", Path(tokens[0]).name, re.I):
+            tokens = tokens[1:]
+            while tokens and tokens[0].startswith("-"):
+                tokens = tokens[2:] if tokens[0] == "-X" else tokens[1:]
+        if len(tokens) >= 3 and Path(tokens[0]).name == "harness.py" and tokens[1:3] in (["plan", "create"], ["plan", "amend"]):
+            if not {"--dry-run", "--help", "-h"}.intersection(tokens):
+                calls.append(tokens)
+    return calls
+
+
+def _named_plan_paths(calls: list[list[str]], cwd: str = "") -> list[str]:
+    paths = []
+    for call in calls:
+        path = _flag_value(call, "--output" if call[2] == "create" else "--plan")
+        target = _flag_value(call, "--target") or "."
+        if is_plan_artifact_path(path) and not _is_unc_path(path) and not _is_unc_path(target) and "$" not in path:
+            paths.append(str(Path(cwd) / target / path) if cwd else path)
+    return paths
+
+
+# The CLI can print plain key/value lines or JSON. Pipelines can truncate
+# the JSON after its header, so read complete fields, independent of order.
+_RESULT_FIELD = re.compile(
+    r'(?m)(?:^|[,{])\s*"?(status|plan_ref|document_ref)"?\s*:\s*'
+    r'(?:"((?:[^"\\]|\\.)*)"|([^",\r\n}]+))'
+)
+
+
+def completed_plan_paths(invocations: list[list[str]], cwd: str, output: str) -> list[str]:
+    """Bind each CLI result to its invocation's target, never the chat workspace."""
+    calls = invocations.copy()
+    cwd = _norm(unquote(cwd) if cwd.startswith("file:") else cwd)
+    if _is_unc_path(cwd):
+        return []
+    if not output.strip():
+        # A silent invocation still has a named destination in the CLI arguments.
+        return _named_plan_paths(calls, cwd)
+    paths = []
+    fields: dict[str, str] = {}
+    for key, quoted, plain in _RESULT_FIELD.findall(output):
+        if key in fields:
+            fields.clear()
+        fields[key] = (quoted or plain).strip()
+        if len(fields) != 3:
+            continue
+        status, plan, doc = fields["status"], fields["plan_ref"], fields["document_ref"]
+        fields.clear()
+        action = {"frozen": "create", "amended": "amend"}.get(status)
+        call = next((c for c in calls if c[2] == action), None)
+        if call is None:
+            continue
+        calls.remove(call)
+        target = _flag_value(call, "--target") or "."
+        root = Path(cwd) / target
+        if _is_unc_path(target) or not root.is_absolute() or not plan.endswith(".json") or doc != plan[:-5] + ".md":
+            continue
+        if all(is_plan_artifact_path(p) and not Path(p).anchor and ".." not in Path(p).parts for p in (plan, doc)):
+            paths.extend(str(root / p) for p in (plan, doc))
+    return paths
+
+
 def _delivery_segment_tokens(cmd: str) -> list[str] | None:
     for tokens in _split_shell_segments(cmd):
         if len(tokens) < 4 or not _ORCA_BIN_RE.match(tokens[0]) or tokens[1:3] != ["orchestration", "send"]:
@@ -227,15 +300,18 @@ def _host_home() -> Path:
     override = os.environ.get("DOCS_HARNESS_HOST_HOME", "").strip()
     return Path(override) if override else Path.home()
 
+
 def default_attestation_path() -> Path:
     override = os.environ.get(ATTESTATION_ENV, "").strip()
     return Path(override) if override else _host_home() / ".docs-harness" / "state" / "plan-review-attestations.json"
+
 
 def default_pre_tool_log_path() -> Path | None:
     hook_log, override = os.environ.get(DIAG_LOG_ENV, "").strip(), os.environ.get(PRE_TOOL_LOG_ENV, "").strip()
     if hook_log.lower() in ("0", "off", "false", "none") or override.lower() in ("0", "off", "false", "none"):
         return None
     return Path(override) if override else (Path(hook_log).with_name("pre-tool-hook.jsonl") if hook_log else _host_home() / ".docs-harness" / "logs" / "pre-tool-hook.jsonl")
+
 
 def write_diag_record(log_path: Path | None, rec: dict[str, Any]) -> None:
     if log_path is None:
@@ -249,6 +325,7 @@ def write_diag_record(log_path: Path | None, rec: dict[str, Any]) -> None:
     except Exception:
         pass
 
+
 def write_pre_tool_diag_log(
     log_path: Path | None, *, event: str, dialect: str,
     session_key: str, decision: str, reason_code: str, started_perf: float,
@@ -259,11 +336,13 @@ def write_pre_tool_diag_log(
         "decision": decision, "reason_code": reason_code, "duration_ms": round((time.perf_counter() - started_perf) * 1000.0, 2),
     })
 
+
 def hash_file_sha256(path: Path) -> str | None:
     try:
         return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
     except OSError:
         return None
+
 
 def _canon(path: Path) -> str:
     try:
@@ -271,8 +350,10 @@ def _canon(path: Path) -> str:
     except OSError:
         return path.as_posix()
 
+
 def _pkey(canonical: str) -> str:
     return hashlib.sha256(canonical.encode("utf-8", errors="replace")).hexdigest()[:24]
+
 
 def _load_store(store_path: Path, now: float) -> dict[str, Any]:
     empty: dict[str, Any] = {"version": 1, "entries": {}, "pending": {}}
@@ -289,6 +370,7 @@ def _load_store(store_path: Path, now: float) -> dict[str, Any]:
         "pending": {str(k): v for k, v in (loaded.get("pending") or {}).items()
                     if isinstance(v, dict) and isinstance(v.get("challenged_at"), (int, float)) and now - float(v["challenged_at"]) < PENDING_TTL_SECONDS},
     }
+
 
 def _save_store(store_path: Path, store: dict[str, Any]) -> None:
     entries, pending = store.get("entries") or {}, store.get("pending") or {}
@@ -311,6 +393,7 @@ def _save_store(store_path: Path, store: dict[str, Any]) -> None:
     except OSError:
         pass
 
+
 def record_pending_challenge(
     session_hash: str, turn_sig: str, paths: list[Path], *,
     event: str, store_path: Path | None = None, now: float | None = None,
@@ -330,6 +413,7 @@ def record_pending_challenge(
     }
     _save_store(spath, store)
 
+
 def consume_pending_challenge(
     session_hash: str, turn_sig: str = "", *, event: str = "",
     allow_session_fallback: bool = False, store_path: Path | None = None, now: float | None = None,
@@ -346,6 +430,7 @@ def consume_pending_challenge(
     record = pending.pop(matched)
     _save_store(spath, store)
     return record
+
 
 def attest_plan_paths(
     paths: list[Path], *, session_hash: str, via: str,
@@ -448,119 +533,48 @@ def resolve_candidate_plan_paths(
     return (resolved, hints)
 
 
-def _git_dirty_plan_files(root: Path, *, recent_seconds: float, now: float) -> list[Path]:
-    try:
-        proc = subprocess.run(
-            ["git", "status", "--porcelain=v1", "--untracked-files=all", "--", "docs/plans", "plans", ".docs-harness/plans"],
-            cwd=str(root), capture_output=True, text=True, encoding="utf-8", timeout=1.5, check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return []
-    if proc.returncode != 0 or not proc.stdout.strip():
-        return []
-    found: list[Path] = []
-    for line in proc.stdout.splitlines():
-        if len(line) < 4:
-            continue
-        rel = line[3:].strip().split(" -> ")[-1].strip().strip('"')
-        if not is_plan_artifact_path(rel):
-            continue
-        cand = (root / rel).resolve()
-        try:
-            if cand.is_file() and (recent_seconds <= 0 or (now - cand.stat().st_mtime) <= recent_seconds):
-                found.append(cand)
-        except OSError:
-            continue
-    return found
-
-
-def discover_workspace_plan_files(
-    workspace_dirs: list[str], *, recent_seconds: float = 3600.0, now: float | None = None,
-) -> list[Path]:
-    ts, home, discovered, seen = time.time() if now is None else now, _host_home().resolve(), [], set()
-    for raw_dir in workspace_dirs:
-        try:
-            root = Path(raw_dir).resolve()
-        except OSError:
-            continue
-        if not root.is_dir() or root in (home, root.parent) or not any((root / r).is_dir() for r in ("docs/plans", "plans", ".docs-harness/plans")):
-            continue
-        cands = _git_dirty_plan_files(root, recent_seconds=recent_seconds, now=ts)
-        if not cands and not (root / ".git").exists():
-            for rel in ("docs/plans", "plans", ".docs-harness/plans"):
-                pdir = root / rel
-                for child in (pdir.iterdir() if pdir.is_dir() else ()):
-                    try:
-                        if child.is_file() and is_plan_artifact_path(child.as_posix()) and (recent_seconds <= 0 or (ts - child.stat().st_mtime) <= recent_seconds):
-                            cands.append(child.resolve())
-                    except OSError:
-                        continue
-        for cand in cands:
-            c = _canon(cand)
-            if c not in seen:
-                seen.add(c)
-                discovered.append(cand)
-    return discovered
-
-
-def is_substantive_bot_plan_delivery(reply: str, *, quoted_re: re.Pattern[str]) -> bool:
-    cleaned = quoted_re.sub("", reply or "").strip()
-    if len(cleaned) < 90 or (_BOT_DISPATCH_REPLY_RE.search(cleaned) and not _BOT_PLAN_DELIVERY_RE.search(cleaned) and len(cleaned) < 360):
-        return False
-    return bool(_BOT_PLAN_DELIVERY_RE.search(cleaned)) or (len(cleaned) >= 240 and bool(_BOT_PLAN_STRUCTURE_RE.search(cleaned)))
-
-def is_pure_bot_dispatch(reply: str, *, dispatched_worker: bool, quoted_re: re.Pattern[str]) -> bool:
-    if not dispatched_worker:
-        return False
-    cleaned = quoted_re.sub("", reply or "").strip()
-    return (not cleaned) or (not (_BOT_PLAN_DELIVERY_RE.search(cleaned) and len(cleaned) >= 180) and (len(cleaned) < 320 or bool(_BOT_DISPATCH_REPLY_RE.search(cleaned))))
-
 def complete_pending_stop_attestation(
-    session_hash: str, turn_sig: str, candidate_paths: list[Path], *, attestation_path: Path | None,
+    session_hash: str, turn_sig: str, written_paths: list[Path], *, attestation_path: Path | None,
 ) -> None:
+    """只签发本轮真正待复核的方案文件及本轮实际写入的方案文件，不连带签发无关旧文件。"""
     pending = consume_pending_challenge(session_hash, turn_sig, event="Stop", allow_session_fallback=True, store_path=attestation_path)
     if pending:
-        targets = list(candidate_paths) + [Path(raw) for raw in (pending.get("paths") or []) if Path(raw) not in candidate_paths]
+        targets = list(written_paths) + [Path(raw) for raw in (pending.get("paths") or []) if Path(raw) not in written_paths]
         if targets:
             attest_plan_paths(targets, session_hash=session_hash, via="stop_review", store_path=attestation_path)
 
+
 def collect_turn_plan_artifacts(
-    state: dict[str, Any], user_text: str, final_reply: str, session_paths: list[str], *, is_orca_bot: bool,
+    state: dict[str, Any], user_text: str, final_reply: str, session_paths: list[str],
 ) -> tuple[list[Path], list[Path], list[str]]:
     extra_text = f"{user_text}\n{final_reply}"
     written, _ = resolve_candidate_plan_paths(list(state.get("written_plan_paths") or []), session_paths, extra_text=extra_text)
     ref_raw = list(state.get("read_plan_paths") or []) + extract_plan_paths_from_text(user_text) + extract_plan_paths_from_text(final_reply)
     refs, hints = resolve_candidate_plan_paths(ref_raw, session_paths, extra_text=extra_text)
-    if not is_orca_bot and (state.get("inspected_code") or state.get("created_plan") or ref_raw):
-        written.extend(p for p in discover_workspace_plan_files(session_paths, recent_seconds=3600.0) if p not in written)
     return (written, refs, hints)
 
+
 def evaluate_orca_bot_stop(
-    final_reply: str, state: dict[str, Any], written_paths: list[Path], ref_paths: list[Path], ref_hints: list[str],
-    *, plan_challenge_reason: str, quoted_re: re.Pattern[str], is_closeout: bool, is_negated: bool,
-    attestation_path: Path | None,
+    state: dict[str, Any], written_paths: list[Path], ref_paths: list[Path], ref_hints: list[str],
+    *, plan_challenge_reason: str, attestation_path: Path | None,
 ) -> tuple[str, str, list[Path]]:
-    cleaned = quoted_re.sub("", final_reply).strip()
     all_paths = written_paths + [p for p in ref_paths if p not in written_paths]
     ver = verify_plan_paths(all_paths, rel_hints=ref_hints, store_path=attestation_path) if (all_paths or ref_hints) else None
     pending = [Path(p) for p in (ver["stale"] + ver["unverified"]) if Path(p).is_file()] if ver else []
-    if is_pure_bot_dispatch(final_reply, dispatched_worker=bool(state.get("dispatched_worker")), quoted_re=quoted_re) and not written_paths:
+    if state.get("dispatched_worker") and not written_paths and not (ver and (ver["stale"] or ver["unverified"])):
         return ("", "orca_bot_dispatch_exempt", [])
     if state["edited_code"] and not (ver and (ver["stale"] or ver["unverified"])):
         return ("", "no_trigger", [])
     if ver and ver["verified"] and not ver["stale"] and not ver["unverified"]:
         return ("", "verified_plan_artifact", [])
     if ver and (ver["stale"] or ver["unverified"]):
-        if not cleaned or is_closeout or is_negated:
-            return ("", "no_trigger", [])
-        if state.get("dispatched_worker") and len(cleaned) < 120:
-            return ("", "orca_bot_dispatch_exempt", [])
         return (plan_challenge_reason, "orca_bot_stale_plan" if ver["stale"] else "orca_bot_unverified_plan", pending)
-    if cleaned and not is_closeout and not is_negated and is_substantive_bot_plan_delivery(final_reply, quoted_re=quoted_re):
-        return (plan_challenge_reason, "orca_bot_plan_gate", pending)
+    if state.get("created_plan") and not state["edited_code"]:
+        return (plan_challenge_reason, "orca_bot_unverified_plan", pending)
     return ("", "no_trigger", [])
 
-def _extract_pre_tool_command(payload: dict[str, Any], dialect: str) -> tuple[str, str]:
+
+def extract_pre_tool_command(payload: dict[str, Any], dialect: str) -> tuple[str, str]:
     if dialect == "antigravity":
         tc = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
         args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
@@ -581,10 +595,12 @@ def _extract_pre_tool_command(payload: dict[str, Any], dialect: str) -> tuple[st
                 return (name, cand)
     return (name, cmd)
 
+
 def _format_pre_tool_deny(dialect: str, reason: str) -> dict[str, Any]:
     if dialect == "antigravity":
         return {"decision": "deny", "reason": reason}
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}
+
 
 def _read_body_file_text(body_file: str, base_dirs: list[str]) -> str:
     if not body_file:
@@ -602,13 +618,13 @@ def _read_body_file_text(body_file: str, base_dirs: list[str]) -> str:
 def evaluate_pre_tool_use(
     payload: dict[str, Any], *, dialect: str, session_key: str, turn_sig: str,
     session_paths: list[str], state: dict[str, Any], user_text: str,
-    plan_challenge_reason: str, opt_out_re: re.Pattern[str], quoted_re: re.Pattern[str],
+    plan_challenge_reason: str, opt_out_re: re.Pattern[str],
     attestation_path: Path | None = None,
 ) -> tuple[dict[str, Any], str]:
     """在 `worker_done` 交付命令执行前拦截未完成当前内容哈希治本复核的方案产物。"""
     if payload.get("review_only") is True:
         return ({}, "review_only")
-    _, cmd = _extract_pre_tool_command(payload, dialect)
+    _, cmd = extract_pre_tool_command(payload, dialect)
     if not is_worker_delivery_command(cmd):
         return ({}, "not_delivery_command")
     if user_text and opt_out_re.search(user_text):
@@ -620,7 +636,6 @@ def evaluate_pre_tool_use(
         if item and is_plan_artifact_path(item) and item not in raw:
             raw.append(item)
     resolved_paths, _ = resolve_candidate_plan_paths(raw, session_paths, extra_text=body_text)
-    resolved_paths.extend(p for p in discover_workspace_plan_files(session_paths, recent_seconds=7200.0) if p not in resolved_paths)
     shash = hashlib.sha256(session_key.encode("utf-8", errors="replace")).hexdigest()[:12] if session_key else ""
     if state.get("edited_code") and not state.get("written_plan_paths") and not is_plan_artifact_path(dargs.get("report_path", "")):
         return ({}, "edited_code_delivery")
@@ -634,9 +649,9 @@ def evaluate_pre_tool_use(
             return ({}, "plan_delivery_attested")
         record_pending_challenge(shash, turn_sig, pending, event="PreToolUse", store_path=attestation_path)
         return (_format_pre_tool_deny(dialect, plan_challenge_reason), "plan_delivery_stale_plan" if ver["stale"] else "plan_delivery_gate")
-    if not state.get("edited_code") and state.get("inspected_code") and is_substantive_bot_plan_delivery(body_text, quoted_re=quoted_re):
+    if state.get("created_plan") and not state.get("edited_code"):
         if consume_pending_challenge(shash, turn_sig, event="PreToolUse", store_path=attestation_path):
-            return ({}, "plan_delivery_inline_reviewed")
+            return ({}, "plan_delivery_attested")
         record_pending_challenge(shash, turn_sig, [], event="PreToolUse", store_path=attestation_path)
-        return (_format_pre_tool_deny(dialect, plan_challenge_reason), "plan_delivery_inline_gate")
+        return (_format_pre_tool_deny(dialect, plan_challenge_reason), "plan_delivery_gate")
     return ({}, "no_unverified_plan")

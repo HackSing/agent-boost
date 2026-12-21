@@ -1,4 +1,4 @@
-"""脱敏长回复回归集、跨句证据缺口与轻量可观测日志测试。"""
+"""确定性方案门禁回放集、提示词契约与轻量诊断日志测试。"""
 
 from __future__ import annotations
 
@@ -11,10 +11,8 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from evals.investigation_replay import LONG_REPLY_CASES  # noqa: E402
 from plan_root_cause_hook import (  # noqa: E402
     DIAG_LOG_ENV,
     DIAG_LOG_MAX_BYTES,
@@ -24,22 +22,118 @@ from plan_root_cause_hook import (  # noqa: E402
 )
 
 
-class StopHookLongReplyAndDiagnosticsTest(unittest.TestCase):
+class StopHookReplayAndDiagnosticsTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
-        self.tmp_dir = Path(self._tmp.name)
+        self.tmp_dir = Path(self._tmp.name).resolve()
+        self.attest = self.tmp_dir / "attestations.json"
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def test_anonymized_long_reply_replay_cases_and_single_hit_dedup(self) -> None:
-        for key, user, reply, summary, focus in LONG_REPLY_CASES:
+    def test_codex_command_receipts_override_indirect_or_failed_calls(self) -> None:
+        from plan_root_cause_hook import _extract_turn_summary
+        from plan_delivery_gate import verify_plan_paths
+
+        root = self.tmp_dir / "project with spaces"
+        base = root / "docs/plans/demo"
+        base.parent.mkdir(parents=True)
+        paths = [base.with_suffix(ext) for ext in (".json", ".md")]
+        for path in paths:
+            path.write_text("original", encoding="utf-8")
+        call = {"type": "response_item", "payload": {"type": "custom_tool_call", "name": "exec",
+                "input": "await eval(load('h'))(load('create'))"}}
+        cmd = 'python scripts/harness.py plan create --target . --output "docs/plans/$s.json" --json'
+        receipt = {"status": "frozen", "plan_ref": "docs/plans/demo.json", "document_ref": "docs/plans/demo.md"}
+        def event(command=cmd, result=receipt, code=0):
+            return {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+                "type": "CommandExecution", "command": ["pwsh", "-Command", command],
+                "cwd": root.as_uri(), "status": "completed" if not code else "failed", "exit_code": code,
+                "aggregated_output": json.dumps(result, indent=2)[:-1] + "\nmore output"}}}
+
+        reply = {"type": "response_item", "payload": {"type": "message", "role": "assistant",
+                 "content": [{"type": "output_text", "text": str(paths[1])}]}}
+        direct = {"type": "response_item", "payload": {"type": "function_call", "name": "exec_command",
+                  "arguments": json.dumps({"cmd": cmd})}}
+        for entries in ([reply], [direct, event(code=1)], [event(cmd+" --dry-run")],
+                        [event("echo " + cmd)], [event(result={"status": "dry_run_valid"})],
+                        [event("python scripts/harness.py plan show")],
+                        [event(), {"type": "response_item", "payload": {"type": "message", "role": "user",
+                         "content": [{"type": "input_text", "text": "just read"}]}}]):
+            self.assertFalse(_extract_turn_summary(entries)[1]["created_plan"], entries)
+        compact = event()
+        compact["payload"]["item"]["aggregated_output"] = json.dumps(dict(reversed(list(receipt.items()))))
+        silent = event(cmd.replace("$s", "demo"))
+        silent["payload"]["item"]["aggregated_output"] = ""
+        for result, expected in [(compact, paths), (silent, paths[:1])]:
+            state = _extract_turn_summary([result])[1]
+            self.assertEqual(set(map(Path, state["written_plan_paths"])), set(expected))
+        for action, status in [("create", "frozen"), ("amend", "amended")]:
+            entries = [call, event(cmd.replace("create", action), dict(receipt, status=status)), reply]
+            state = _extract_turn_summary(entries)[1]
+            self.assertEqual(set(map(Path, state["written_plan_paths"])), set(paths))
+        log = self.tmp_dir / "rollout.jsonl"
+        log.write_text("\n".join(map(json.dumps, entries)), encoding="utf-8")
+        payload = {"session_id": "codex", "transcript_path": str(log), "cwd": str(self.tmp_dir)}
+        def stop(**extra):
+            return evaluate_stop(dict(payload, **extra), guard_cache_path=self.tmp_dir / "guard",
+                                 attestation_path=self.attest, diag_log_path=self.tmp_dir / "log")
+        self.assertEqual(stop()["decision"], "block")
+        self.assertEqual(stop(stop_hook_active=True), {})
+        self.assertEqual(len(verify_plan_paths(paths, store_path=self.attest)["verified"]), 2)
+        paths[1].write_text("revision", encoding="utf-8")
+        self.assertEqual(len(verify_plan_paths(paths, store_path=self.attest)["stale"]), 1)
+
+    def test_deterministic_plan_cases_and_single_hit_dedup(self) -> None:
+        plan_file = self.tmp_dir / "docs" / "plans" / "layout-fix.md"
+        plan_file.parent.mkdir(parents=True)
+        plan_file.write_text("# Layout Fix Plan\n", encoding="utf-8")
+
+        cases = (
+            (
+                "written_plan_file",
+                "出一个方案，修复列表切换菜单错位。",
+                "方案已写入 docs/plans/layout-fix.md。",
+                {"inspected_code": True, "edited_code": False, "created_plan": True, "written_plan_paths": [str(plan_file)]},
+                True,
+            ),
+            (
+                "created_plan_without_disk_path",
+                "创建一个方案合同。",
+                "已完成方案创建。",
+                {"inspected_code": True, "edited_code": False, "created_plan": True},
+                True,
+            ),
+            (
+                "free_text_proposal_no_file",
+                "确定要做，给个方案。",
+                "下面是一份最小落地方案，分四步接入，等你拍板。",
+                {"inspected_code": True, "edited_code": False, "created_plan": False},
+                False,
+            ),
+            (
+                "edited_code_closeout",
+                "按方案修并验证。",
+                "### 结果\n已完成修复并通过全部测试。",
+                {"inspected_code": True, "edited_code": True, "created_plan": False},
+                False,
+            ),
+            (
+                "readonly_qa",
+                "为什么之前文字叠在一起？",
+                "### 原因（已查实）\n列表容器未限制最大宽度。",
+                {"inspected_code": True, "edited_code": False, "created_plan": False},
+                False,
+            ),
+        )
+        for key, user, reply, summary, should_hit in cases:
             payload = {
                 "hookEventName": "Stop",
                 "terminationReason": "NO_TOOL_CALL",
                 "fullyIdle": True,
                 "continuationActive": False,
                 "conversationId": f"conv-{key}",
+                "cwd": str(self.tmp_dir),
                 "lastUserInput": user,
                 "last_assistant_message": reply,
                 "turn_summary": summary,
@@ -47,12 +141,11 @@ class StopHookLongReplyAndDiagnosticsTest(unittest.TestCase):
             guard = self.tmp_dir / f"guard-{key}.json"
             diag = self.tmp_dir / f"diag-{key}.jsonl"
             with self.subTest(key=key):
-                first = evaluate_stop(payload, guard_cache_path=guard, diag_log_path=diag)
-                if focus:
+                first = evaluate_stop(payload, guard_cache_path=guard, diag_log_path=diag, attestation_path=self.attest)
+                if should_hit:
                     self.assertEqual(first.get("decision"), "continue")
-                    self.assertIn(focus, first.get("reason", ""))
-                    # 同方案节点二次调用必须被防重放行，确保最多拦截 1 次
-                    second = evaluate_stop(payload, guard_cache_path=guard, diag_log_path=diag)
+                    self.assertIn("治本", first.get("reason", ""))
+                    second = evaluate_stop(payload, guard_cache_path=guard, diag_log_path=diag, attestation_path=self.attest)
                     self.assertEqual(second, {})
                     records = [json.loads(ln) for ln in diag.read_text(encoding="utf-8").splitlines() if ln.strip()]
                     self.assertEqual(len(records), 2)
@@ -90,7 +183,7 @@ class StopHookLongReplyAndDiagnosticsTest(unittest.TestCase):
         ):
             self.assertIn(token, PLAN_CHALLENGE_REASON)
 
-        _, user, reply, summary, _ = LONG_REPLY_CASES[0]
+        summary = {"inspected_code": True, "edited_code": False, "created_plan": True}
         agy_hit = evaluate_stop(
             {
                 "hookEventName": "Stop",
@@ -98,11 +191,12 @@ class StopHookLongReplyAndDiagnosticsTest(unittest.TestCase):
                 "fullyIdle": True,
                 "continuationActive": False,
                 "conversationId": "conv-plan-agy",
-                "lastUserInput": user,
-                "last_assistant_message": reply,
+                "lastUserInput": "出方案",
+                "last_assistant_message": "方案已落盘。",
                 "turn_summary": summary,
             },
             guard_cache_path=self.tmp_dir / "guard-plan-agy.json",
+            attestation_path=self.attest,
         )
         self.assertEqual(agy_hit, {"decision": "continue", "reason": PLAN_CHALLENGE_REASON + _AGY_SUFFIX})
 
@@ -111,16 +205,16 @@ class StopHookLongReplyAndDiagnosticsTest(unittest.TestCase):
                 "hook_event_name": "Stop",
                 "session_id": "sess-plan-claude",
                 "stop_hook_active": False,
-                "prompt": user,
-                "last_assistant_message": reply,
+                "prompt": "出方案",
+                "last_assistant_message": "方案已落盘。",
                 "turn_summary": summary,
             },
             guard_cache_path=self.tmp_dir / "guard-plan-claude.json",
+            attestation_path=self.attest,
         )
         self.assertEqual(claude_hit, {"decision": "block", "reason": PLAN_CHALLENGE_REASON})
 
     def test_manual_systemic_challenge_variant_is_exempt(self) -> None:
-        _, _, long_reply, summary, _ = LONG_REPLY_CASES[0]
         res = evaluate_stop(
             {
                 "hookEventName": "Stop",
@@ -129,11 +223,12 @@ class StopHookLongReplyAndDiagnosticsTest(unittest.TestCase):
                 "continuationActive": False,
                 "conversationId": "conv-manual",
                 "lastUserInput": "这是系统性的治本方案吗",
-                "last_assistant_message": long_reply,
-                "turn_summary": summary,
+                "last_assistant_message": "已核查方案。",
+                "turn_summary": {"inspected_code": True, "edited_code": False, "created_plan": True},
             },
             guard_cache_path=self.tmp_dir / "guard-manual.json",
             diag_log_path=self.tmp_dir / "diag-manual.jsonl",
+            attestation_path=self.attest,
         )
         self.assertEqual(res, {})
         rec = json.loads((self.tmp_dir / "diag-manual.jsonl").read_text(encoding="utf-8").strip())
@@ -162,7 +257,6 @@ class StopHookLongReplyAndDiagnosticsTest(unittest.TestCase):
         )
         self.assertEqual(json.loads(proc.stdout), {})
         raw_log = log_file.read_text(encoding="utf-8")
-        # 严格校验不记录正文、原始会话 ID 或路径隐私
         self.assertNotIn(secret_prompt, raw_log)
         self.assertNotIn(secret_reply, raw_log)
         self.assertNotIn("raw-conv-id-should-be-hashed", raw_log)
@@ -175,7 +269,6 @@ class StopHookLongReplyAndDiagnosticsTest(unittest.TestCase):
         self.assertEqual(len(rec["session_hash"]), 12)
         self.assertGreaterEqual(rec["duration_ms"], 0.0)
 
-        # 超过大小阈值触发自动轮转（生成 .1 备份，主日志重置为单条新记录）
         log_file.write_text("x" * (DIAG_LOG_MAX_BYTES + 16), encoding="utf-8")
         proc2 = subprocess.run(
             [sys.executable, "-X", "utf8", str(script)],
@@ -187,7 +280,6 @@ class StopHookLongReplyAndDiagnosticsTest(unittest.TestCase):
         rotated_rec = json.loads(log_file.read_text(encoding="utf-8").strip())
         self.assertEqual(rotated_rec["reason_code"], "termination_not_no_tool_call")
 
-        # 显式关闭日志不落盘
         off_log = self.tmp_dir / "should_not_exist.jsonl"
         env_off = {**os.environ, DIAG_LOG_ENV: "off", "TMPDIR": str(self.tmp_dir)}
         proc_off = subprocess.run(
@@ -198,7 +290,6 @@ class StopHookLongReplyAndDiagnosticsTest(unittest.TestCase):
         self.assertEqual(json.loads(proc_off.stdout), {})
         self.assertFalse(off_log.exists())
 
-        # 日志路径指向不可写目录时完全 fail-open，不影响 stdout 和退出码
         unwritable_dir = self.tmp_dir / "not_a_file_dir"
         unwritable_dir.mkdir()
         env_bad = {**os.environ, DIAG_LOG_ENV: str(unwritable_dir), "TMPDIR": str(self.tmp_dir)}

@@ -2,7 +2,7 @@
 
 - 普通问答、只读检查、代码修改、构建测试直接执行，不走 Harness 流程、不建控制状态（仍按工作流第 5 条拆分委派）；用户要求“不使用 Harness”时严禁暗中恢复。
 - 先查当前源码与符号；仅缺少项目事实时跑 knowledge query，不得全量加载 docs/。
-- 简单任务不建方案；复杂、跨模块、高风险或用户要求时才走 **Harness Plan**（`plan select|create|…`，**不是** IDE 自带 Plan 模式）与 Acceptance 流程。
+- 简单任务不建方案；复杂、跨模块、高风险或需确认动工的正式方案，须先落盘（**Harness Plan** `plan select|create|…` 或确认型方案文档，**非** IDE Plan），由治本门禁把关，禁聊天裸写长方案。
 - 验收以真实功能为中心：跑聚焦测试、接口、页面、构建或干净安装；有运行态行为时 agent 必须在本地/模拟器走查功能、视觉与交互（可用 mock）并优化到友好，不推给用户。非运行态交付物按接收方用法验证：方案沿执行路径推演首卡点与代价；核对换独立路径重算；文档以零基础视角通读并写明结论。仅硬件、权限等无法本地运行的层交用户最短确认。
 - 运行态质量门：产生运行态行为时先 `runtime init` 建骨架再补真实证据，收尾跑 `python3 scripts/harness.py runtime check --target . --packet <path> --json`（复杂/UI 改版放 `docs/runtime-verification/<任务>/packet.json` 入库；非 UI 小改与 C 级微调放 `{{RUNTIME_VERIFICATION_RELATIVE}}/<任务>/packet.json`，规则见 `runtime --help`）。runtime check 不替代真实走查。
 - 大任务全量实机闭环：跨模块/发版级运行态任务须先用 `acceptance create` 的 `live_e2e` 契约与每条 `pass_criteria`/`fail_criteria` 冻结全量功能范围、预期清单与落地方案，默认停下等用户确认后再进真实测试环境（禁 mock、真调云端模型与数据库）；发现偏差当场修复、重部署并带新 `deploy_ref` 复测至全通，单缺陷超熔断轮次、触及架构/不可逆变更或外部环境故障即停报；收尾由 `runtime check` 对齐 `acceptance_ref` 100% 覆盖并出任务报告（字段见 `acceptance --help`、`runtime --help`）。

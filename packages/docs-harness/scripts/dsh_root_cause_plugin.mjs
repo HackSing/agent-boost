@@ -1,6 +1,6 @@
 // docs-harness native DSH Cordis plugin (zero-dependency ESM, Node built-ins only).
-// Hooks into `agent/turn-stopping` with full in-memory turn context and delegates
-// final stop/block decisions to the shared `plan_root_cause_hook.py` script.
+// Hooks into `agent/turn-stopping` (deterministic plan artifact gate) and `tools/pre-execute`
+// (in-memory worker_done filter) and delegates final decisions to `plan_root_cause_hook.py`.
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -38,6 +38,9 @@ const SHELL_TOOLS = new Set(["bash", "pwsh", "pwsh_persistent", "run_checks"]);
 const PLAN_PATH_RE = /(^|[\\/])((?:docs[\\/]|\.docs-harness[\\/])?plans[\\/](?!archive[\\/]).+\.(md|json)|brain[\\/][^\\/]+[\\/][^\\/]*plan[^\\/]*\.md|implementation_plan\.md)$/i;
 const EXCLUDED_PLAN_NAME_RE = /(^|[\\/])(readme|changelog|todo|index|codemap|license|contributing)\.md$/i;
 const NON_CODE_DRAFT_RE = /(^|[\\/])\.docs-harness[\\/](inputs|tasks|reports)[\\/]/i;
+const NON_PLAN_ARTIFACT_NAME_RE = /(mockup|wireframe|prototype|visual[_-]?preview|ui[_-]?preview|walkthrough|screenshot)/i;
+const NON_PLAN_ARTIFACT_SUMMARY_RE = /(模拟图|效果图|设计图|原型图|视觉.{0,4}预览|交互原型|生图|mockup|wireframe|visual\s+preview)/i;
+const PATCH_FILE_RE = /^(?:\*\*\*\s+(?:Add|Update|Delete)\s+File:\s+|\*\*\*\s+Move\s+to:\s+|\+\+\+\s+(?:b\/)?)(.+?)\s*$/gm;
 const HARNESS_PLAN_CREATE_RE = /harness\.py\s+plan\s+(?:create|amend)\b/i;
 const ORCA_DISPATCH_RE = /\borca(?:-(?:dev|ide|cli))?\s+(?:orchestration\s+(?:worker-start|send\b(?=.*--to\b))|worktree\s+create\b|bot\s+work\b)/i;
 const WORKER_DONE_HINT_RE = /\bworker_done\b/i;
@@ -69,7 +72,17 @@ function isPlanPath(filePath) {
   return Boolean(filePath && PLAN_PATH_RE.test(filePath) && !EXCLUDED_PLAN_NAME_RE.test(filePath));
 }
 
-function classifyEditedPath(rawPath, summary, planPaths) {
+function isNonCodeDocPath(filePath) {
+  return Boolean(filePath && (NON_CODE_DRAFT_RE.test(filePath) || EXCLUDED_PLAN_NAME_RE.test(filePath)));
+}
+
+function isNonPlanFeedbackArtifact(filePath, meta) {
+  const base = filePath ? filePath.split(/[\\/]/).pop() : "";
+  const summary = typeof meta?.Summary === "string" ? meta.Summary : "";
+  return Boolean((base && NON_PLAN_ARTIFACT_NAME_RE.test(base)) || (summary && NON_PLAN_ARTIFACT_SUMMARY_RE.test(summary)));
+}
+
+function classifyEditedPath(rawPath, summary, planPaths, meta = null) {
   const filePath = typeof rawPath === "string" ? rawPath.trim() : "";
   if (isPlanPath(filePath)) {
     summary.created_plan = true;
@@ -78,8 +91,54 @@ function classifyEditedPath(rawPath, summary, planPaths) {
     }
     return;
   }
-  if (filePath && NON_CODE_DRAFT_RE.test(filePath)) return;
+  if (meta && typeof meta === "object" && meta.RequestFeedback) {
+    if (!isNonPlanFeedbackArtifact(filePath, meta)) {
+      summary.created_plan = true;
+      if (filePath && planPaths && !planPaths.written.includes(filePath)) {
+        planPaths.written.push(filePath);
+      }
+    }
+    return;
+  }
+  if (isNonCodeDocPath(filePath)) return;
   summary.edited_code = true;
+}
+
+function extractPatchPaths(patchText) {
+  const paths = [];
+  if (typeof patchText !== "string" || !patchText) return paths;
+  for (const m of patchText.matchAll(PATCH_FILE_RE)) {
+    const item = m[1].trim().replace(/^["']|["']$/g, "");
+    if (item && item !== "/dev/null" && !paths.includes(item)) paths.push(item);
+  }
+  return paths;
+}
+
+function recordShellCommand(cmd, summary) {
+  if (HARNESS_PLAN_CREATE_RE.test(cmd) && !cmd.includes("--dry-run")) {
+    summary.created_plan = true;
+  }
+  if (ORCA_DISPATCH_RE.test(cmd)) {
+    summary.dispatched_worker = true;
+  }
+}
+
+function recordEditTool(toolName, args, summary, planPaths) {
+  if (toolName === "apply_edits" && Array.isArray(args.edits)) {
+    for (const item of args.edits) classifyEditedPath(item?.path, summary, planPaths);
+    return;
+  }
+  if (toolName === "apply_patch") {
+    const paths = extractPatchPaths(String(args.patch ?? args.input ?? ""));
+    if (!paths.length) {
+      summary.edited_code = true;
+      return;
+    }
+    for (const p of paths) classifyEditedPath(p, summary, planPaths);
+    return;
+  }
+  const meta = parseToolArgs(args.ArtifactMetadata);
+  classifyEditedPath(args.path ?? args.Path ?? args.file_path ?? args.filePath, summary, planPaths, Object.keys(meta).length ? meta : null);
 }
 
 function recordToolCall(toolName, rawArgs, summary, planPaths) {
@@ -95,44 +154,28 @@ function recordToolCall(toolName, rawArgs, summary, planPaths) {
     return;
   }
   if (toolName === "str_replace_editor") {
+    const p = String(args.path ?? args.file_path ?? "");
     if (args.command === "view") {
       summary.inspected_code = true;
+      if (isPlanPath(p) && planPaths && !planPaths.read.includes(p)) planPaths.read.push(p);
     } else {
-      classifyEditedPath(args.path ?? args.file_path, summary, planPaths);
+      classifyEditedPath(p, summary, planPaths);
     }
     return;
   }
   if (EDIT_TOOLS.has(toolName)) {
-    if (toolName === "apply_edits" && Array.isArray(args.edits)) {
-      for (const item of args.edits) {
-        classifyEditedPath(item?.path, summary, planPaths);
-      }
-      return;
-    }
-    classifyEditedPath(args.path ?? args.Path ?? args.file_path ?? args.filePath, summary, planPaths);
+    recordEditTool(toolName, args, summary, planPaths);
     return;
   }
   if (READ_TOOLS.has(toolName)) {
     summary.inspected_code = true;
+    const p = String(args.path ?? args.Path ?? args.file_path ?? args.filePath ?? "");
+    if (isPlanPath(p) && planPaths && !planPaths.read.includes(p)) planPaths.read.push(p);
   }
   if (SHELL_TOOLS.has(toolName)) {
-    const cmd = String(args.command ?? args.cmd ?? args.CommandLine ?? "");
-    if (HARNESS_PLAN_CREATE_RE.test(cmd) && !cmd.includes("--dry-run")) {
-      summary.created_plan = true;
-    }
-    if (ORCA_DISPATCH_RE.test(cmd)) {
-      summary.dispatched_worker = true;
-    }
+    recordShellCommand(String(args.command ?? args.cmd ?? args.CommandLine ?? ""), summary);
     if (Array.isArray(args.commands)) {
-      for (const entry of args.commands) {
-        const sub = String(entry?.command ?? "");
-        if (HARNESS_PLAN_CREATE_RE.test(sub) && !sub.includes("--dry-run")) {
-          summary.created_plan = true;
-        }
-        if (ORCA_DISPATCH_RE.test(sub)) {
-          summary.dispatched_worker = true;
-        }
-      }
+      for (const entry of args.commands) recordShellCommand(String(entry?.command ?? ""), summary);
     }
   }
 }

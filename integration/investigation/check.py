@@ -44,13 +44,20 @@ def check(home):
     stop = json.loads((config/"hooks.json").read_text())["plan-root-cause-challenge"]["Stop"]
     assert len(stop) == 1
     cmd = shlex.split(stop[0]["command"])
-    payload = dict(terminationReason="NO_TOOL_CALL", conversationId="test",
-                   lastUserInput="导出为何重复", last_assistant_message="绕过缓存层，根因是缓存层。")
+    plan_file = project / "docs" / "plans" / "export-dedup.md"
+    plan_file.parent.mkdir(parents=True)
+    plan_file.write_text("# Export Dedup Plan\n", encoding="utf-8")
+    payload = dict(
+        terminationReason="NO_TOOL_CALL", conversationId="test", cwd=str(project),
+        lastUserInput="导出为何重复", last_assistant_message="方案已写入 docs/plans/export-dedup.md。",
+        turn_summary=dict(created_plan=True, written_plan_paths=[str(plan_file)]),
+    )
     hit = json.loads(invoke(cmd, payload))
-    assert hit["decision"] == "continue" and "可达" in hit["reason"]
+    assert hit["decision"] == "continue" and "治本" in hit["reason"]
     assert json.loads(invoke(cmd, payload)) == {}
     for case in ({}, "invalid", {"terminationReason": "NO_TOOL_CALL", "transcriptPath": "x"*5000},
-                 dict(payload, conversationId="other", last_assistant_message="已核对可达调用，原例与空值通过。")):
+                 dict(terminationReason="NO_TOOL_CALL", conversationId="other", cwd=str(project),
+                      lastUserInput="导出为何重复", last_assistant_message="已核对可达调用，原例与空值通过。")):
         assert json.loads(invoke(cmd, case)) == {}
     print("Antigravity SessionStart once, targeted continue, repeat/local/empty/invalid/path error pass")
     if shutil.which("agy"):

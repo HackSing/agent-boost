@@ -51,7 +51,6 @@ const command = 'node "/fixture/hook-bridge.mjs" session-start --host codex --ta
 editSessionStart(doc, spec.codex.file, "codex", command);
 assert.equal(doc.hooks.SessionStart[0].hooks[0].command, command);
 assert.deepEqual(doc.hooks.Stop, original.hooks.Stop);
-assert.deepEqual(doc.hooks.PreToolUse, original.hooks.PreToolUse);
 assert.equal(editSessionStart(doc, spec.codex.file, "codex").found, true);
 assert.deepEqual(doc.hooks, { ...original.hooks, SessionStart: [] });
 

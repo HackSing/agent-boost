@@ -111,6 +111,10 @@ class PlanDeliveryGateTest(unittest.TestCase):
         self.assertTrue(w2)
         self.assertEqual(p2, ["docs/plans/sync-fix.md"])
 
+        dry = "python scripts/harness.py plan create --output docs/plans/p.json --dry-run > check.log"
+        self.assertFalse(extract_shell_plan_writes(dry)[0])
+        self.assertFalse(extract_shell_plan_writes("echo python scripts/harness.py plan create")[0])
+
         w3, p3, r3 = extract_shell_plan_writes("cat docs/plans/sync-fix.md | head -n 40")
         self.assertFalse(w3)
         self.assertEqual(p3, [])
@@ -343,18 +347,18 @@ class PlanDeliveryGateTest(unittest.TestCase):
         self.assertEqual(res_stale, {"decision": "block", "reason": PLAN_CHALLENGE_REASON})
         self.assertEqual(self._read_diag(diag)[-1]["reason_code"], "orca_bot_stale_plan")
 
-        # 5. 无落盘方案文件的自撰长方案 -> 拦截 (orca_bot_plan_gate)
+        # 5. 无落盘方案文件的纯口头回复不靠猜词拦截 (no_trigger)
         inline_plan = (
             "## 修复方案\n根因是主链路未做内容指纹校验，建议按两步修改：\n"
             "1. 在交付前钩子增加基于文件哈希的门禁拦截；\n"
-            "2. 在协调端移除整目录豁免，区分纯派发与方案汇总并补齐单测与集成验证，确认后开始改动。"
+            "2. 补齐单测与集成验证，确认后开始改动。"
         )
         res_inline = evaluate_stop(
             {"hook_event_name": "Stop", "session_id": "bot-5", "turn_id": "b5", "cwd": str(self.bot_dir), "stop_hook_active": False, "last_assistant_message": inline_plan},
             guard_cache_path=self.guard, attestation_path=self.attest, diag_log_path=diag,
         )
-        self.assertEqual(res_inline, {"decision": "block", "reason": PLAN_CHALLENGE_REASON})
-        self.assertEqual(self._read_diag(diag)[-1]["reason_code"], "orca_bot_plan_gate")
+        self.assertEqual(res_inline, {})
+        self.assertEqual(self._read_diag(diag)[-1]["reason_code"], "no_trigger")
 
         # 6. 日常简答 / 普通文档 -> 放行 (no_trigger)
         res_casual = evaluate_stop(
@@ -483,6 +487,22 @@ class PlanDeliveryGateTest(unittest.TestCase):
         self.assertEqual(rec["decision"], "deny")
         self.assertEqual(rec["reason_code"], "plan_delivery_gate")
 
+        # 非交付命令在 PreToolUse 快路径直接放行，严禁读取对话记录
+        from unittest import mock
+        import plan_root_cause_hook as hook_mod
+
+        with mock.patch.object(hook_mod, "_read_jsonl", side_effect=AssertionError("must not read transcript")):
+            fast_pass = evaluate_pre_tool_use(
+                {
+                    "hookEventName": "PreToolUse",
+                    "conversationId": "conv-fast-pass",
+                    "transcriptPath": str(self.tmp_dir / "huge.jsonl"),
+                    "toolCall": {"name": "run_command", "args": {"CommandLine": "git status"}},
+                },
+                attestation_path=self.attest,
+            )
+            self.assertEqual(fast_pass, {})
+
         # 日志轮转 & 关闭开关
         pre_log.write_text("x" * (DIAG_LOG_MAX_BYTES + 8), encoding="utf-8")
         proc2 = subprocess.run(
@@ -516,7 +536,7 @@ class PlanDeliveryGateTest(unittest.TestCase):
                 "const ctx = { on: (ev, fn) => { listeners[ev] = fn; }, effect: (fn) => fn() };\n"
                 f"apply(ctx, {{ hookScript: {json.dumps(str(script))}, timeoutMs: 8000 }});\n"
                 f"const agent = {{ session: {{ header: {{ id: 'dsh-w1', cwd: {json.dumps(str(self.repo))} }}, events: [{{ type: 'user/message', data: {{ source: {{ kind: 'user' }}, content: [{{ type: 'text', text: '起草方案' }}] }} }}] }} }};\n"
-                f"const cmd = \"orca orchestration send --type worker_done --report-path '{dsh_plan}' --body 'done' --outcome succeeded\";\n"
+                f"const cmd = {json.dumps(f'orca orchestration send --type worker_done --report-path {dsh_plan.as_posix()} --body done --outcome succeeded')};\n"
                 "const r1 = await listeners['tools/pre-execute']({ name: 'bash', arguments: { command: cmd }, agent, log: { turn: 1 } }, async () => ({ kind: 'allow' }));\n"
                 "const r2 = await listeners['tools/pre-execute']({ name: 'bash', arguments: { command: cmd }, agent, log: { turn: 1 } }, async () => ({ kind: 'allow' }));\n"
                 "console.log(JSON.stringify({ r1, r2 }));\n"

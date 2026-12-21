@@ -75,7 +75,7 @@ def check(home):
     host_hooks._write_codex_config(home, "python3 plan_root_cause_hook.py")
     expect("user config", SPEC["codex"]["file"], ".codex/hooks.json")
     doc = json.loads((home / SPEC["codex"]["file"]).read_text())
-    expect("Harness event", list(doc["hooks"]), ["Stop", "PreToolUse"])
+    expect("Harness event", list(doc["hooks"]), ["Stop"])
     subprocess.run(["node", HERE / "probe.mjs"], cwd=home, check=True, text=True,
                    input=json.dumps(dict(spec=SPEC, cases=cases, identities=identities, doc=doc)))
     print(f"PASS {len(cases)} tool cases in Python + Node, rule bytes, worktrees, Codex hooks")

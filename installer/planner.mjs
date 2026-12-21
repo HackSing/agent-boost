@@ -316,7 +316,11 @@ async function docs(ctx) {
         warnings.push(id + " remains disabled.");
         continue;
       }
-      if (id in doc && !equal(doc[id], entry)) conflict(file);
+      const legacyEntry = id === "plan-root-cause-challenge" && doc[id] && typeof doc[id] === "object"
+        && equal({ ...doc[id], PreToolUse: undefined }, { ...entry, PreToolUse: undefined })
+        && Array.isArray(doc[id].PreToolUse)
+        && doc[id].PreToolUse.every(g => g?.matcher === "run_command" && Array.isArray(g?.hooks) && equal(g.hooks, entry.Stop));
+      if (id in doc && !equal(doc[id], entry) && !legacyEntry) conflict(file);
       doc[id] = entry;
     }
     await writeJson(file, doc);
@@ -354,36 +358,22 @@ async function docs(ctx) {
     const groups = events.Stop;
     if (!Array.isArray(groups)) conflict(file);
     if (host === "codex") {
-      if (!("PreToolUse" in events)) events.PreToolUse = [];
-      const preGroups = events.PreToolUse;
-      if (!Array.isArray(preGroups)) conflict(file);
-      const result = templates({ ...request, groups, pre_groups: preGroups });
+      const result = templates({ ...request, groups });
       if (result.index === groups.length) groups.push({ matcher: "", hooks: [result.handler] });
-      if (result.pre.index === preGroups.length) preGroups.push({ matcher: result.pre.matcher, hooks: [result.pre.handler] });
-      let nextToml = stopTrust(api, await text(toml), result, warnings);
-      nextToml = stopTrust(api, nextToml, result.pre, warnings);
-      await put(toml, nextToml);
+      await put(toml, stopTrust(api, await text(toml), result, warnings));
     } else {
       const desired = templates(request);
-      const mergeEvent = (eventGroups, targetGroup) => {
-        let found = false;
-        for (const group of eventGroups) {
-          if (!Array.isArray(group?.hooks)) conflict(file);
-          for (const handler of group.hooks) {
-            object(handler, file);
-            if (!/plan_root_cause_(?:stop_)?hook\.py|plan-root-cause-challenge/.test(JSON.stringify(handler))) continue;
-            if (found || !equal(handler, targetGroup.hooks[0])) conflict(file);
-            found = true;
-          }
+      let found = false;
+      for (const group of groups) {
+        if (!Array.isArray(group?.hooks)) conflict(file);
+        for (const handler of group.hooks) {
+          object(handler, file);
+          if (!/plan_root_cause_(?:stop_)?hook\.py|plan-root-cause-challenge/.test(JSON.stringify(handler))) continue;
+          if (found || !equal(handler, desired.hooks[0])) conflict(file);
+          found = true;
         }
-        if (!found) eventGroups.push(targetGroup);
-      };
-      mergeEvent(groups, { hooks: desired.hooks });
-      if (desired.preToolUse) {
-        if (!("PreToolUse" in events)) events.PreToolUse = [];
-        if (!Array.isArray(events.PreToolUse)) conflict(file);
-        mergeEvent(events.PreToolUse, desired.preToolUse);
       }
+      if (!found) groups.push({ hooks: desired.hooks });
     }
     await writeJson(file, doc);
   }

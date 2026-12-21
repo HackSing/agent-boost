@@ -20,9 +20,6 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from host_hook_targets import (
-    ANTIGRAVITY_PRE_TOOL_MATCHER,
-    CLAUDE_PRE_TOOL_MATCHER,
-    CODEX_PRE_TOOL_MATCHER,
     DELIVERY_GATE_SCRIPT_NAME,
     codex_event_handler,
     dsh_plugin_script_path,
@@ -283,7 +280,6 @@ def _write_antigravity_config(
         desired_stop = {
             "enabled": True,
             "Stop": [handler],
-            "PreToolUse": [{"matcher": ANTIGRAVITY_PRE_TOOL_MATCHER, "hooks": [handler]}],
         }
         if data.get(HOOK_ENTRY_ID) != desired_stop:
             data[HOOK_ENTRY_ID] = desired_stop
@@ -314,12 +310,39 @@ def _read_hook_settings(path: Path, *, zcode: bool = False) -> dict[str, Any]:
     return data
 
 
+def _prune_managed_pre_tool(hooks_obj: dict[str, Any]) -> bool:
+    """移除历史版本遗留的受管 PreToolUse 条目，完整保留第三方 PreToolUse。"""
+    pre_groups = hooks_obj.get("PreToolUse")
+    if not isinstance(pre_groups, list):
+        return False
+    kept: list[Any] = []
+    removed = False
+    for group in pre_groups:
+        if isinstance(group, dict) and isinstance(group.get("hooks"), list):
+            sub_hooks = [h for h in group["hooks"] if not _contains_marker(h)]
+            if len(sub_hooks) != len(group["hooks"]):
+                removed = True
+                if sub_hooks:
+                    kept.append({**group, "hooks": sub_hooks})
+                continue
+        elif _contains_marker(group):
+            removed = True
+            continue
+        kept.append(group)
+    if not removed:
+        return False
+    if kept:
+        hooks_obj["PreToolUse"] = kept
+    else:
+        hooks_obj.pop("PreToolUse", None)
+    return True
+
+
 def _write_claude_family_config(
     paths: list[Path],
     cmd: str,
     *,
     include_matcher: bool,
-    pre_tool_matcher: str | None = None,
 ) -> tuple[list[str], list[str]]:
     handler = {"type": "command", "command": cmd, "timeout": HOOK_TIMEOUT_SECONDS}
     stop_entry: dict[str, Any] = {"matcher": "", "hooks": [handler]} if include_matcher else {"hooks": [handler]}
@@ -330,12 +353,8 @@ def _write_claude_family_config(
         merged, updated, _ = _merge_stop_list(hooks_obj.get("Stop"), stop_entry)
         if updated:
             hooks_obj["Stop"] = merged
-        if pre_tool_matcher is not None:
-            pre_entry = {"matcher": pre_tool_matcher, "hooks": [handler]}
-            pre_merged, pre_updated, _ = _merge_stop_list(hooks_obj.get("PreToolUse"), pre_entry)
-            if pre_updated:
-                hooks_obj["PreToolUse"] = pre_merged
-                updated = True
+        if _prune_managed_pre_tool(hooks_obj):
+            updated = True
         if updated:
             data["hooks"] = hooks_obj
             atomic_write_json(path, data)
@@ -349,13 +368,6 @@ def _codex_stop(groups: Any, cmd: str) -> tuple[int, int, dict[str, Any]]:
         default_timeout=CODEX_DEFAULT_TIMEOUT, hook_timeout=HOOK_TIMEOUT_SECONDS, contains_marker=_contains_marker,
     )
     return (i, j, handler)
-
-
-def _codex_pre_tool(groups: Any, cmd: str) -> tuple[int, int, dict[str, Any], str | None]:
-    return codex_event_handler(
-        groups, cmd, event_name="PreToolUse", expected_matcher=CODEX_PRE_TOOL_MATCHER,
-        default_timeout=CODEX_DEFAULT_TIMEOUT, hook_timeout=HOOK_TIMEOUT_SECONDS, contains_marker=_contains_marker,
-    )
 
 
 def _write_codex_config(
@@ -376,14 +388,11 @@ def _write_codex_config(
             stop_groups, cmd, event_name="Stop", expected_matcher="",
             default_timeout=CODEX_DEFAULT_TIMEOUT, hook_timeout=HOOK_TIMEOUT_SECONDS, contains_marker=_contains_marker,
         )
-        pre_groups = hooks.setdefault("PreToolUse", [])
-        pi, pj, phandler, pmatcher = _codex_pre_tool(pre_groups, cmd)
         hooks_modified = False
         if si == len(stop_groups):
             stop_groups.append({"matcher": "", "hooks": [shandler]})
             hooks_modified = True
-        if pi == len(pre_groups):
-            pre_groups.append({"matcher": CODEX_PRE_TOOL_MATCHER, "hooks": [phandler]})
+        if _prune_managed_pre_tool(hooks):
             hooks_modified = True
         if hooks_modified and not preview:
             atomic_write_json(hooks_path, data)
@@ -392,13 +401,9 @@ def _write_codex_config(
             home, hooks_path, "stop", si, sj, shandler["command"], timeout=shandler.get("timeout", CODEX_DEFAULT_TIMEOUT),
             status_message=shandler.get("statusMessage"), matcher=smatcher, is_windows=is_windows, preview=preview,
         )
-        _, pre_trust = sync_codex_hook_trust(
-            home, hooks_path, "pre_tool_use", pi, pj, phandler["command"], timeout=phandler.get("timeout", CODEX_DEFAULT_TIMEOUT),
-            status_message=phandler.get("statusMessage"), matcher=pmatcher, is_windows=is_windows, preview=preview,
-        )
     except (ValueError, OSError) as exc:
         raise HostHookError(f"无法安全配置 Codex：{exc}", code="host_hook_invalid_config") from exc
-    if stop_trust or pre_trust:
+    if stop_trust:
         changed.append(toml_path)
     return ([str(hooks_path), toml_path], changed)
 
@@ -514,7 +519,7 @@ def install_host_hook(
         cfg_paths, cfg_changed = _write_antigravity_config(home, cmd, ctx_cmd)
     elif host == "claude-code":
         cfg_paths, cfg_changed = _write_claude_family_config(
-            _host_config_paths(host, home), cmd, include_matcher=False, pre_tool_matcher=CLAUDE_PRE_TOOL_MATCHER,
+            _host_config_paths(host, home), cmd, include_matcher=False,
         )
     elif host == "codex":
         cfg_paths, cfg_changed = _write_codex_config(home, cmd, is_windows=is_windows)
