@@ -1,3 +1,4 @@
+import { attempt } from "../core/measure.js";
 /**
  * agent-fast native DSH (DeepSeek Harness) Cordis plugin.
  *
@@ -10,6 +11,9 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { resolveToolsForHost } from "../core/budget.js";
+import { nativeSession } from "../core/native.js";
+import { replayPage } from "../core/replay.js";
+import { evidence } from "../core/evidence.js";
 import { generateWorkspaceSnapshot } from "../core/snapshot-service.js";
 import { isHomeOrSystemRoot } from "../engine/utils/snapshot.js";
 import { isExplicitAbsoluteOrHomePath } from "../engine/utils/mcp-cwd.js";
@@ -297,7 +301,7 @@ function defineTool(
   toolName: ToolName,
   description: string,
   parameters: Record<string, unknown>,
-  run: (args: Record<string, unknown>) => Promise<DshToolResult>,
+  run: (args: Record<string, unknown>, sessionRoot?: string) => Promise<DshToolResult>,
 ): DshToolDefinition {
   return {
     name: toolName,
@@ -314,7 +318,10 @@ function defineTool(
         exec?.agent?.session?.header?.cwd,
       );
       if (!resolved.ok) throw new Error(errorMessage(resolved.error));
-      const result = await run({ ...record, cwd: resolved.cwd });
+      const session = exec?.agent?.session;
+      const invoke = () => attempt(session?.header?.cwd===resolved.cwd?"dsh":"off",resolved.cwd,toolName,record,()=>run({ ...record, cwd: resolved.cwd }, session?.header?.cwd));
+      const result = toolName === "run_checks" && session?.id
+        ? await nativeSession.run(session.id, invoke) : await invoke();
       if (result.isError) throw new Error(errorMessage(result.text));
       return { text: result.text };
     },
@@ -425,14 +432,16 @@ function quickOutlineParameters(): Record<string, unknown> {
   };
 }
 
-function runChecksParameters(): Record<string, unknown> {
+export function runChecksParameters(): Record<string, unknown> {
   return {
     type: "object",
     properties: {
       cwd: { type: "string", description: dshToolCwdDescription() },
+      replay: { type: "string", description: "Use only with commands: [] to fetch a page; no command runs." },
+      offset: { type: "integer", minimum: 0 },
       commands: {
         type: "array",
-        minItems: 1,
+        minItems: 0,
         maxItems: 12,
         items: {
           type: "object",
@@ -538,7 +547,17 @@ export function buildDshToolDefinitions(
         "run_checks",
         `Batch >=2 independent non-interactive shell commands concurrently; replaces sequential pwsh test/lint/typecheck calls. Defaults CI=1 when unset (override with empty CI=). outputMode defaults to 'compact' (1-line pass summary + failures); use 'full' ONLY to inspect passing (exit-0) warnings. concurrency default 4; failFast aborts remaining cmds on first failure; per-cmd timeoutSec default 60; shared ${MCP_CALL_BUDGET_SEC}s budget. maxChars default 8000; 8800 UTF-8 bytes total; command.cwd overrides; name is label.`,
         runChecksParameters(),
-        (args) => runChecks(args as unknown as RunChecksInput),
+        async (args, sessionRoot) => {
+          if ("replay" in args || "offset" in args) {
+            const page = sessionRoot && sessionRoot === args.cwd && Array.isArray(args.commands) && !args.commands.length
+              && replayPage("dsh",sessionRoot,args.replay,args.offset);
+            return page ? {text:JSON.stringify(page),isError:false} : {text:"Replay unavailable",isError:true};
+          }
+          return runChecks(
+          args as unknown as RunChecksInput, undefined,
+          sessionRoot && args.cwd === sessionRoot ? "dsh" : "off",
+          );
+        },
       ),
     apply_edits: () =>
       defineTool(
@@ -628,7 +647,7 @@ export function apply(ctx: DshContext, rawConfig?: unknown): void {
     }
   }
 
-  if (!config.snapshot) return;
+
   try {
     if (typeof ctx.on !== "function") {
       warn("DSH context does not expose ctx.on; snapshot injection disabled");
@@ -636,14 +655,15 @@ export function apply(ctx: DshContext, rawConfig?: unknown): void {
     }
     const attemptedSessions = new WeakSet<object>();
     ctx.on("agent/pre-step", async (payload: any, next: () => Promise<any>) => {
-      const decision = await next();
+      let decision = await next();
       try {
         if (!decision || decision.kind === "reject") return decision;
         const agent = payload?.agent as DshAgent | undefined;
         const session = agent?.session;
         if (!session || typeof session !== "object") return decision;
         if (!Array.isArray(decision.messages)) return decision;
-        if (attemptedSessions.has(session)) return decision;
+        if (!payload?.signal?.aborted) decision = enrichStep(decision, session);
+        if (!config.snapshot || attemptedSessions.has(session)) return decision;
         if (payload?.step === 1 && decision.messages.length === 0) return decision;
         if (payload?.signal?.aborted) return decision;
         if (await sessionHasSnapshot(agent)) {
@@ -662,4 +682,23 @@ export function apply(ctx: DshContext, rawConfig?: unknown): void {
   } catch (err) {
     warn("Failed to register agent-fast DSH pre-step listener", err);
   }
+}
+
+
+// Inspect the accepted decision, never the full event log (which survives compaction).
+function enrichStep(decision: any, session: any) {
+  const users = decision.messages.filter((m:any) => m?.role === "user" && m.source?.kind === "user");
+  if (users.length !== 1 || users[0].content?.length !== 1 || users[0].content[0].type !== "text") return decision;
+  const visible:string[] = [];
+  if (Array.isArray(session.surface?.nodes) && typeof session.eventAt === "function") {
+    for (const seq of session.surface.nodes.slice(-128)) {
+      const e = session.eventAt(seq);
+      if (e?.type === "user/message" && e.data?.source?.kind === "agent-fast-evidence")
+        visible.push(e.data.content[0].text);
+    }
+  }
+  const text = evidence("dsh",session.header?.cwd,users[0].content[0].text,visible);
+  if (!text) return decision;
+  const message = {...buildSnapshotUserMessage(text),source:{kind:"agent-fast-evidence"}};
+  return {...decision,messages:[...decision.messages,message]};
 }

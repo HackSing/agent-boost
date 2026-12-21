@@ -1,3 +1,4 @@
+import { numberedSlice } from "../utils/numbered-slice.js";
 import path from "node:path";
 import {
   formatCorruptedArrayError,
@@ -881,12 +882,8 @@ export async function runReadSlices(
               continue;
             }
 
-            const width = String(end).length;
             const snippet: string[] = [`--- L${start}-L${end} (of ${totalLines}) ---`];
-            for (let ln = start; ln <= end; ln++) {
-              const num = String(ln).padStart(width, " ");
-              snippet.push(`${num}: ${lines[ln - 1] ?? ""}`);
-            }
+            for (const line of numberedSlice(lines, start, end)) snippet.push(line);
             blocks.push(snippet.join("\n"));
           }
 

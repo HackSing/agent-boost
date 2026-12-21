@@ -1,3 +1,4 @@
+import { attempt, count } from "../core/measure.js";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import {
@@ -44,7 +45,9 @@ function rebrandSnapshotHeader(
   if (identity.isLinkedWorktree || identity.orcaWorktreeId) {
     const tags: string[] = [];
     if (identity.isLinkedWorktree && identity.gitCommonDir) {
-      tags.push(`linked-worktree (shared repo: ${path.dirname(identity.gitCommonDir)})`);
+      tags.push(
+        `linked-worktree (shared repo: ${path.dirname(identity.gitCommonDir)})`,
+      );
     }
     if (identity.orcaWorktreeId) {
       tags.push(`orca-worktree=${identity.orcaWorktreeId}`);
@@ -60,6 +63,29 @@ function rebrandSnapshotHeader(
 export async function generateWorkspaceSnapshot(
   options: GenerateSnapshotOptions,
 ): Promise<SnapshotResult> {
+  return attempt(
+    options.host ?? "generic",
+    path.resolve(options.workspaceDir),
+    "snapshot",
+    {},
+    async () => {
+      const result = await snapshot(options);
+      count("outputBytes", result.bytes);
+      if (
+        options.useCache !== false &&
+        result.worktree.isGitRepo &&
+        result.worktree.head &&
+        result.worktree.statusDigest
+      )
+        count("cacheLookup");
+      if (result.cacheHit) count("cacheHit");
+      return result;
+    },
+  );
+}
+async function snapshot(
+  options: GenerateSnapshotOptions,
+): Promise<SnapshotResult> {
   const start = performance.now();
   const env = options.env ?? process.env;
   const host = options.host ?? "generic";
@@ -71,7 +97,13 @@ export async function generateWorkspaceSnapshot(
   const identity = await detectWorktreeIdentity(workspaceDir, env);
 
   if (useCache) {
-    const cached = await readCachedSnapshot(workspaceDir, identity, host, maxBytes, env);
+    const cached = await readCachedSnapshot(
+      workspaceDir,
+      identity,
+      host,
+      maxBytes,
+      env,
+    );
     if (cached) {
       return {
         ok: true,
@@ -119,7 +151,14 @@ export async function generateWorkspaceSnapshot(
   }
 
   if (useCache) {
-    await writeCachedSnapshot(workspaceDir, identity, host, maxBytes, markdown, env);
+    await writeCachedSnapshot(
+      workspaceDir,
+      identity,
+      host,
+      maxBytes,
+      markdown,
+      env,
+    );
   }
 
   return {

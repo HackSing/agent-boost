@@ -130,6 +130,12 @@ const legacyBundles: Record<string, string[]> = {
   ],
 };
 
+// Exact stock bundles built at 07d638f. Version alone is not ownership.
+const stock011: Record<string, string> = {
+  "mcp-server.mjs": "0e1c9f01d0a4e28b7ea705f7872fb65a14654d7402945b17f779065e1cefcaf8",
+  "hook-bridge.mjs": "4178d707e3d30a92893c5d52775b1771d284eeb7901851ad0fac677fb61c895a",
+};
+
 async function validatePlugin(p: ReturnType<typeof antigravityPaths>, distDir: string) {
   const { plugins } = await pluginSettings(p.configJson);
   const conflict = (file: string): never => {
@@ -172,6 +178,7 @@ async function validatePlugin(p: ReturnType<typeof antigravityPaths>, distDir: s
     const name = path.basename(file);
     if (text === await fs.readFile(path.join(distDir, name), "utf8")) continue;
     const digest = createHash("sha256").update(text).digest("hex");
+    if (manifest.version === "0.1.1" && stock011[name] === digest) continue;
     if (manifest.version !== "0.1.0" || !legacyBundles[name]?.includes(digest)) conflict(file);
   }
 }

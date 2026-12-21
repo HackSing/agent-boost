@@ -3669,6 +3669,12 @@ def project_downgrade_preview(
 
 def command_project(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     target = safe_target(args.target)
+    # The monorepo shim maps its own root to SCRIPT_ROOT. Other worktrees
+    # or direct invocations can also target the outer repository explicitly.
+    if args.action in {"init", "upgrade", "uninstall"} and args.apply and (
+        is_source_package(target) or is_source_package(target / "packages/docs-harness")
+    ):
+        raise HarnessError("源码仓只运行治理检查，请在独立样仓验证安装和升级", code="source_protected")
     raw_source = getattr(args, "source", None)
     if raw_source and args.action not in {"init", "upgrade"}:
         raise HarnessError("--source 仅支持 init 与 upgrade", code="invalid_request")
@@ -5262,7 +5268,7 @@ def main(argv: Sequence[str] | None = None, *, source_alias: Path | None = None)
         }
         emit(payload, getattr(args, "json", False))
         # 预检拒绝时保持项目目录逐字节不变，包括已启用的用量日志。
-        if exc.code not in {"host_preflight_failed", "source_version_mismatch", "project_version_downgrade"}:
+        if exc.code not in {"source_protected", "host_preflight_failed", "source_version_mismatch", "project_version_downgrade"}:
             record_usage_invoke(args, exc.exit_code, payload, started)
         return exc.exit_code
     except Exception as exc:

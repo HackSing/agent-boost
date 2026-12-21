@@ -34,7 +34,7 @@ export function parseHookHost(raw: string | undefined): HookHostId {
   );
 }
 
-function readHookStdin(
+export function readHookStdin(
   stream: NodeJS.ReadableStream & { isTTY?: boolean },
   timeoutMs = 500,
 ): Promise<string> {

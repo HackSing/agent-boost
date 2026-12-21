@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 import { build } from "esbuild";
-import { chmodSync, mkdirSync } from "node:fs";
+import { copyFileSync, chmodSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const distDir = path.join(rootDir, "dist");
 mkdirSync(distDir, { recursive: true });
+
+copyFileSync(path.join(rootDir, "scripts/fast_stats.py"), path.join(distDir, "fast_stats.py"));
 
 const shared = {
   bundle: true,
@@ -42,6 +44,12 @@ const entries = [
     in: path.join(rootDir, "src", "dsh-plugin", "index.ts"),
     out: path.join(distDir, "dsh-plugin.mjs"),
     banner: "// agent-fast native DSH Cordis plugin (zero-dependency bundled ESM, node builtins only)",
+    exec: false,
+  },
+  {
+    in: path.join(rootDir, "src", "pi.ts"),
+    out: path.join(distDir, "agent-fast-daily.mjs"),
+    banner: "// Managed by agent-fast: Pi native daily extension",
     exec: false,
   },
 ];

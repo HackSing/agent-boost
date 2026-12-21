@@ -16,6 +16,8 @@ export interface ExecResult {
 }
 
 export interface ExecOptions {
+  onSpawn?: () => void;
+  onChunk?: (pipe: "stdout" | "stderr", chunk: Buffer) => void;
   cwd: string;
   timeoutMs: number;
   maxOutputBytes?: number;
@@ -3032,6 +3034,7 @@ function spawnAndCollect(
 
     if (child.pid) {
       activeChildTrees.set(child.pid, detached);
+      options.onSpawn?.();
     }
 
     let settleFallbackTimer: NodeJS.Timeout | null = null;
@@ -3078,6 +3081,7 @@ function spawnAndCollect(
     };
 
     child.stdout?.on("data", (chunk: Buffer) => {
+      options.onChunk?.("stdout", chunk);
       if (stdoutBytes >= maxOutputBytes) {
         stdoutTruncated = true;
         return;
@@ -3094,6 +3098,7 @@ function spawnAndCollect(
     });
 
     child.stderr?.on("data", (chunk: Buffer) => {
+      options.onChunk?.("stderr", chunk);
       if (stderrBytes >= maxOutputBytes) {
         stderrTruncated = true;
         return;

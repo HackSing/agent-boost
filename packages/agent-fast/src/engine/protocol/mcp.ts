@@ -1,3 +1,4 @@
+import {rpcPage} from "../../core/measure.js";
 import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 
@@ -465,7 +466,7 @@ export class McpStdioServer {
           }
           await this.waitForRoots();
         }
-        const res = await tool.handler(args);
+        const res = name==="run_checks" && ("replay" in args||"offset" in args) ? await rpcPage.run({request:msg,id},()=>tool.handler(args)) : await tool.handler(args);
         return {
           jsonrpc: "2.0",
           id,

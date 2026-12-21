@@ -32,11 +32,11 @@ for (const name of names.length ? names : ["agent-fast", "docs-harness"]) {
     const pkg = read(join(installed, "package.json"));
     if (name === "agent-fast") {
       assert.equal(pkg.license, "MIT");
-      for (const file of ["LICENSE", "NOTICE", "dist/hook-bridge.mjs", "dist/dsh-plugin.mjs"]) {
+      for (const file of ["LICENSE", "NOTICE", "dist/hook-bridge.mjs", "dist/dsh-plugin.mjs", "dist/agent-fast-daily.mjs", "dist/fast_stats.py"]) {
         assert(files.includes(file), file);
       }
       for (const file of files) {
-        assert.match(file, /^(?:dist\/[^/]+\.mjs|templates\/.+|README(?:\.zh-CN)?\.md|CHANGELOG\.md|package\.json|LICENSE|NOTICE)$/);
+        assert.match(file, /^(?:dist\/[^/]+\.mjs|dist\/fast_stats\.py|templates\/.+|README(?:\.zh-CN)?\.md|CHANGELOG\.md|package\.json|LICENSE|NOTICE)$/);
       }
       assert.equal(run(join(cwd, "node_modules/.bin/agent-fast"), ["--version"]).trim(), pkg.version);
       process.stdout.write(run(process.execPath,

@@ -26,6 +26,7 @@
   },
   "files": [
     "dist/*.mjs",
+    "dist/fast_stats.py",
     "templates/**/*",
     "README.md",
     "README.zh-CN.md",

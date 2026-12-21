@@ -66,6 +66,18 @@ class Rehearsal(unittest.TestCase):
             self.assertTrue(data["rollback"])
         return data
 
+    def test_source_cannot_be_distributed_into(self):
+        package = self.repo / "packages/docs-harness"
+        for name in ("SKILL.md", "evals/evals.json"):
+            self.write("packages/docs-harness/" + name, (tool.SCRIPTS.parent / name).read_text())
+        before = inventory(self.repo)
+        for target in (self.repo, package):
+            for action in ("init", "upgrade", "uninstall"):
+                code, result = tool.controller(target, self.env, "project", action, "--apply")
+                self.assertNotEqual(code, 0)
+                self.assertEqual(result["code"], "source_protected")
+        self.assertEqual(inventory(self.repo), before)
+
     def test_dirty_history(self):
         marker = self.base / "executed"
         self.write("sitecustomize.py", f"open({str(marker)!r},'w').close()")

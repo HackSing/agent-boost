@@ -166,6 +166,7 @@ export async function runMcpEntry(
 
   const server = createAgyFastServer({
     env,
+    pilotHost: parsed.host === "dsh" ? "dsh_mcp" : parsed.host,
     serverInfo: { name: pkg.name, version: pkg.version },
     tools: parsed.tools,
     schemaCompat: parsed.schemaCompat,

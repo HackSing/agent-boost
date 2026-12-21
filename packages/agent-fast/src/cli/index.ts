@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import pkg from "../../package.json" with { type: "json" };
 import os from "node:os";
 import path from "node:path";
@@ -65,6 +66,7 @@ function formatMainHelp(version: string): string {
     "                      --replace-agy-fast  --no-pi-extension  --dry-run  --json",
     "  uninstall  Remove agent-fast integrations cleanly without touching other configs",
     "             Options: --targets all|antigravity,claude,codex,dsh,pi  --dsh-transport native|mcp  --dry-run  --json",
+    "  stats      Local anonymous counters and Orca Chat (today | weekly | doctor | --help)",
     "  doctor     Inspect Orca + all hosted agents, conflicts, and runtime health",
     "             Options: --json  --orca  --dsh-usage [--sessions N]",
     "  brief      Print compact routing rules / CLI brief (--host pi|claude|codex|dsh|antigravity)",
@@ -454,6 +456,12 @@ export async function runMainCli(
   const cmd = argv[0];
   const rest = argv.slice(1);
 
+  if (cmd === "stats") {
+    const script = fileURLToPath(new URL("./fast_stats.py", import.meta.url));
+    const result = spawnSync("/usr/bin/python3", ["-IBS", script, ...rest], {stdio:"inherit"});
+    if (result.error) process.stderr.write("stats requires /usr/bin/python3 and the bundled reader.\n");
+    return result.status ?? 1;
+  }
   if (!cmd || cmd === "-h" || cmd === "--help" || cmd === "help") {
     process.stdout.write(formatMainHelp(ctx.version));
     return 0;

@@ -1,3 +1,4 @@
+import { attempt } from "../core/measure.js";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,6 +23,8 @@ import {
   type QuickOutlineInput,
   type ReadSlicesInput,
 } from "./tools/read-slices.js";
+import { grant } from "../core/pilot.js";
+import { replayPage } from "../core/replay.js";
 import { runChecks, type RunChecksInput } from "./tools/run-checks.js";
 import { detectPluginInstallDir } from "./utils/session-workspace.js";
 
@@ -45,6 +48,7 @@ const ALL_MCP_TOOL_SET = new Set<string>(ALL_MCP_TOOLS);
 export type SchemaCompatMode = "standard" | "minimal";
 
 export interface AgyFastServerOptions {
+  pilotHost?: string;
   serverInfo?: { name: string; version: string };
   env?: NodeJS.ProcessEnv;
   configEditsFormat?: EditsFormatMode;
@@ -577,7 +581,7 @@ export function createAgyFastServer(
     async (args) => {
       const resolved = resolveToolArgs<BatchSearchInput>("batch_search", args);
       if (!resolved.ok) return { text: resolved.error, isError: true };
-      return runBatchSearch(resolved.value);
+      return attempt(options.pilotHost??"generic",resolved.value.cwd||getProcessCwd(),"batch_search",args,()=>runBatchSearch(resolved.value));
     },
   );
   }
@@ -588,7 +592,7 @@ export function createAgyFastServer(
     async (args) => {
       const resolved = resolveToolArgs<ApplyEditsInput>("apply_edits", args);
       if (!resolved.ok) return { text: resolved.error, isError: true };
-      return runApplyEdits(resolved.value);
+      return attempt(options.pilotHost??"generic",resolved.value.cwd||getProcessCwd(),"apply_edits",args,()=>runApplyEdits(resolved.value));
     },
   );
   }
@@ -646,7 +650,7 @@ export function createAgyFastServer(
     async (args) => {
       const resolved = resolveToolArgs<ReadSlicesInput>("read_slices", args);
       if (!resolved.ok) return { text: resolved.error, isError: true };
-      return runReadSlices(resolved.value);
+      return attempt(options.pilotHost??"generic",resolved.value.cwd||getProcessCwd(),"read_slices",args,()=>runReadSlices(resolved.value));
     },
   );
   }
@@ -676,12 +680,14 @@ export function createAgyFastServer(
     async (args) => {
       const resolved = resolveToolArgs<QuickOutlineInput>("quick_outline", args);
       if (!resolved.ok) return { text: resolved.error, isError: true };
-      return runQuickOutline(resolved.value);
+      return attempt(options.pilotHost??"generic",resolved.value.cwd||getProcessCwd(),"quick_outline",args,()=>runQuickOutline(resolved.value));
     },
   );
   }
 
   if (shouldRegister("run_checks")) {
+    const replaySchema = ["codex","antigravity"].includes(options.pilotHost ?? "") &&
+      fs.existsSync(path.join(process.env.HOME ?? "", ".local/share/agent-fast/daily/policy.json"));
     server.registerTool(
     applySchemaCompat({
       name: "run_checks",
@@ -691,9 +697,13 @@ export function createAgyFastServer(
         type: "object",
         properties: {
           cwd: { type: "string" },
+          ...(replaySchema ? {
+            replay: { type:"string",description:"Same-process replay ID only. Use commands: [] and the original cwd." },
+            offset: { type:"integer",minimum:0 },
+          } : {}),
           commands: {
             type: "array",
-            minItems: 1,
+            minItems: replaySchema ? 0 : 1,
             maxItems: 12,
             items: {
               type: "object",
@@ -718,7 +728,27 @@ export function createAgyFastServer(
     async (args) => {
       const resolved = resolveToolArgs<RunChecksInput>("run_checks", args);
       if (!resolved.ok) return { text: resolved.error, isError: true };
-      return runChecks(resolved.value);
+      // agy CLI starts plugin servers inside the plugin and may omit roots/list.
+      // Only a launcher pin can substitute for that missing root. The grant
+      // and every command cwd must still independently match in runChecks.
+      const pin = options.pilotHost === "antigravity" && !defaultCwd &&
+        env.AF_PILOT_ANTIGRAVITY_ROOT &&
+        detectPluginInstallCwd(env, getProcessCwd(), scriptPluginRoot)
+        ? env.AF_PILOT_ANTIGRAVITY_ROOT : undefined;
+      const root = defaultCwd ?? pin ?? getProcessCwd();
+      const host = options.pilotHost ?? "generic";
+      const cwd = resolved.value.cwd || root;
+      const scoped = cwd === root || (host === "antigravity" && !defaultCwd && !pin &&
+        grant(host,cwd)?.daily === true);
+      return attempt(host,cwd,"run_checks",args,async()=>{
+      if ("replay" in args || "offset" in args) {
+        const page = scoped && Array.isArray(args.commands) && !args.commands.length &&
+          replayPage(host,cwd,args.replay,args.offset ?? 0);
+        return page ? {text:JSON.stringify(page),isError:false} :
+          {text:"Replay unavailable",isError:true};
+      }
+      return runChecks(resolved.value, undefined, scoped ? options.pilotHost ?? "generic" : "off");
+      });
     },
   );
   }

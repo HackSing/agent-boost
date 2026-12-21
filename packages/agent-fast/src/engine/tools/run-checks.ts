@@ -1,3 +1,7 @@
+import { count } from "../../core/measure.js";
+import { grant, pilotStats } from "../../core/pilot.js";
+import { capture } from "../../core/replay.js";
+
 import { promises as fs } from "node:fs";
 import { performance } from "node:perf_hooks";
 import {
@@ -269,6 +273,7 @@ export function decodeStringifiedCommandSpec(raw: string): DecodedStringCommand 
 export async function runChecks(
   input: RunChecksInput,
   budgetMs = MCP_CALL_BUDGET_SEC * 1000,
+  host = "cli",
 ): Promise<{ text: string; isError: boolean }> {
   const parsedCommands = parseMaybeJsonArray(input?.commands);
   if (!parsedCommands.ok) {
@@ -442,6 +447,10 @@ export async function runChecks(
   const deadline = wallStart + safeBudgetMs;
   const abortController = failFast ? new AbortController() : null;
   const checkEnv = buildNonInteractiveCheckEnv();
+  const scope = outputMode === "compact" && normalized.every(s => s.cwd === baseCwd)
+    ? grant(host, baseCwd) : undefined;
+  if(scope?.daily)count("authorized"); count("planned",normalized.length);
+  const replay = scope && scope.mode !== "context" ? capture(scope) : undefined;
   const outcomes = await mapWithConcurrency<NormalizedCommand, CheckRunOutcome>(
     normalized,
     concurrency,
@@ -456,6 +465,8 @@ export async function runChecks(
         cwd: spec.cwd,
         timeoutMs: Math.min(spec.timeoutMs, remainingMs),
         env: checkEnv,
+        onSpawn:()=>count("executed"),
+        onChunk: replay && ((pipe, chunk) => replay.push(spec.index, pipe, chunk)),
         ...(abortController ? { signal: abortController.signal } : {}),
       });
       if (result.aborted) {
@@ -477,6 +488,11 @@ export async function runChecks(
   const failedCount =
     outcomes.length - passedCount - skippedCount - cancelledCount - notRunCount;
 
+  count("passed",passedCount);count("failed",failedCount);count("cancelled",cancelledCount);count("skipped",skippedCount+notRunCount);
+  for(const o of outcomes){
+    if(o.result?.timedOut)count("timeout");
+    if(o.result?.exitCode)count("exitNonzero");
+  }
   const counts = [`${passedCount}/${outcomes.length} passed`];
   if (failedCount > 0) counts.push(`${failedCount} failed`);
   if (cancelledCount > 0 && skippedCount > 0) {
@@ -491,7 +507,9 @@ export async function runChecks(
       `${notRunCount} not run (call time budget of ${Math.round(safeBudgetMs / 1000)}s used up; run them in another call)`,
     );
   }
-  const summaryHeader = `Checks: ${counts.join(", ")} (wall: ${wallMs}ms)`;
+  const missing = scope?.mode === "logs" && outcomes.some(o => o.result?.truncated);
+  const summary = `Checks: ${counts.join(", ")} (wall: ${wallMs}ms)`;
+  const summaryHeader = missing ? summary + " [legacy stream cap reached]" : summary;
 
   const separator = "\n\n";
   const capCmdDisplay = (cmd: string, maxCmdChars: number, maxCmdBytes: number): string => {
@@ -1270,6 +1288,23 @@ export async function runChecks(
   };
 
   const initial = renderOutput(maxChars, maxBytes);
+  if (replay && failedCount === outcomes.length) {
+    try {
+      const status = outcomes.map(({ spec, result }) =>
+        "#" + (spec.index + 1) + " exit=" + result?.exitCode + " signal=" + result?.signal +
+        " timeout=" + !!result?.timedOut + " cancelled=" + !!result?.aborted,
+      );
+      if (outcomes.every(({ result }) => result && !result.error && !result.timedOut && !result.aborted)) {
+        const text = replay.render(
+          [summary, ...status],
+          Math.min(maxChars, maxBytes, missing ? maxBytes : Buffer.byteLength(initial.text)),
+        );
+        if (text) {count("defaultBytes",Buffer.byteLength(initial.text));count("foldedBytes",Buffer.byteLength(text)); count("wireDelta",Buffer.byteLength(JSON.stringify(initial.text))-Buffer.byteLength(JSON.stringify(text)));return { text, isError: false };}
+      }
+    } catch {
+      pilotStats.failures++;
+    }
+  }
   if (initial.truncated) {
     const spillContent = buildRunChecksSpillContent(summaryHeader, outcomes);
     const reservation = reserveSpill({
