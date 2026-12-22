@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "note": "下游项目清单的 git 同步副本。真实生效清单仍是各机器上的 $HOME/.agent-fast-downstreams/projects.json（权限 0600，不入库）。paths 以 $HOME 为根的相对路径记录，避免写入用户名；darwin=macOS，win32=Windows（null 表示尚未在 Windows 上登记，请在 Windows 机器上补全，用反斜杠相对路径，例如 projects\\\\ai_study）。",
+  "projects": [
+    { "name": "ai_study", "group": null, "paths": { "darwin": "projects/ai_study", "win32": null } },
+    { "name": "memware-cloud", "group": null, "paths": { "darwin": "projects/memware-cloud", "win32": null } },
+    { "name": "memware", "group": null, "paths": { "darwin": "projects/memware", "win32": null } },
+    { "name": "antiwave", "group": null, "paths": { "darwin": "projects/antiwave", "win32": null } },
+    { "name": "avatanel", "group": null, "paths": { "darwin": "projects/avatanel", "win32": null } },
+    { "name": "opc-skills", "group": null, "paths": { "darwin": "projects/opc-skills", "win32": null } },
+    { "name": "zbuddy-mobile", "group": null, "paths": { "darwin": "projects/zbuddy-mobile", "win32": null } },
+    { "name": "zbuddy-desktop", "group": null, "paths": { "darwin": "projects/zbuddy-desktop", "win32": null } },
+    { "name": "zbuddy-mini-program", "group": null, "paths": { "darwin": "projects/zbuddy-mini-program", "win32": null } },
+    { "name": "freediving", "group": null, "paths": { "darwin": "projects/freediving", "win32": null } }
+  ]
+}
