@@ -45,8 +45,20 @@ CHALLENGE_REASON = PLAN_CHALLENGE_REASON
 ANTIGRAVITY_CHALLENGE_REASON = PLAN_CHALLENGE_REASON + _AGY_SUFFIX
 
 
+_CHALLENGE_HEAD_RE = re.compile(
+    r"^(?:The following is a <SYSTEM_MESSAGE>[^\n]*\n+\s*<SYSTEM_MESSAGE>\s*)?"
+    r"(?:Stop hook blocked termination:\s*)?"
+    r"(?:\[Docs Harness 补查\]|这是最小的治本方案吗？请只做 1 轮)"
+)
+_AGY_SPILL_RE = re.compile(r"You can find the full output in a file at (file:///[^\s]+\.txt)")
+_AGY_BG_TASK_RE = re.compile(r"Tool is running as a background task with task id:\s*(\S+)")
+_AGY_BG_DONE_RE = re.compile(
+    r'Task id "([^"]+)" finished with result:\s*[\s\S]*?Command exited with code (\d+)\.(?:\s*Command output:\n([\s\S]*?))?(?:\nLog: file:///|\s*</SYSTEM_MESSAGE>|$)'
+)
+
+
 def _is_challenge(text: str) -> bool:
-    return _CHALLENGE_CHECKS in text or _LEGACY_MARKER in text
+    return bool(text and _CHALLENGE_HEAD_RE.match(text.lstrip()))
 
 
 READ_OR_SEARCH_TOOLS = frozenset({
@@ -289,10 +301,18 @@ def _is_codex_system_user_text(text: str) -> bool:
     return any(stripped.startswith(prefix) for prefix in CODEX_SYSTEM_PROMPT_PREFIXES)
 
 
+def _is_tool_result_list(content: Any) -> bool:
+    return isinstance(content, list) and bool(content) and all(
+        isinstance(b, dict) and b.get("type") == "tool_result" for b in content
+    )
+
+
 def _is_human_turn_entry(entry: dict[str, Any]) -> tuple[bool, str]:
     etype = entry.get("type")
     if etype == "USER_INPUT":
         text = _extract_user_text(str(entry.get("content", "")))
+        if entry.get("source") == "USER_EXPLICIT":
+            return (bool(text), text)
         return (not _is_challenge(text), text)
     if etype == "response_item":
         pl = entry.get("payload")
@@ -309,20 +329,38 @@ def _is_human_turn_entry(entry: dict[str, Any]) -> tuple[bool, str]:
     if (msg.get("role") or etype) != "user":
         return (False, "")
     content = msg.get("content")
-    if isinstance(content, list) and all(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+    if _is_tool_result_list(content):
         return (False, "")
     text = _extract_user_text(_extract_content_text(content))
     return (False, "") if _is_challenge(text) else (bool(text), text)
 
 
-def _entry_contains_challenge(entry: dict[str, Any]) -> bool:
-    data = entry.get("data") if isinstance(entry.get("data"), dict) else None
-    pl = entry.get("payload") if isinstance(entry.get("payload"), dict) else None
-    candidates = (
-        entry.get("content"), entry["message"].get("content") if isinstance(entry.get("message"), dict) else None,
-        data.get("content") if data else None, pl.get("content") if pl else None,
-    )
-    return any(_is_challenge(_extract_content_text(c)) for c in candidates)
+def _is_injected_challenge_entry(entry: dict[str, Any]) -> bool:
+    etype = entry.get("type")
+    if etype in ("GENERIC", "PLANNER_RESPONSE", "CHECKPOINT", "event_msg", "tool/call", "tool/result", "assistant/message"):
+        return False
+    if etype == "SYSTEM_MESSAGE":
+        return _is_challenge(str(entry.get("content") or ""))
+    if etype == "USER_INPUT":
+        if entry.get("source") == "USER_EXPLICIT":
+            return False
+        return _is_challenge(_extract_user_text(str(entry.get("content") or "")))
+    if etype == "response_item":
+        pl = entry.get("payload")
+        if isinstance(pl, dict) and pl.get("type") == "message" and pl.get("role") in ("user", "developer", "system"):
+            return _is_challenge(_extract_content_text(pl.get("content")))
+        return False
+    if etype == "user/message":
+        data = entry.get("data") if isinstance(entry.get("data"), dict) else {}
+        src = data.get("source") if isinstance(data.get("source"), dict) else {}
+        return src.get("plugin") == "docs-harness-stop-hook" or _is_challenge(_extract_content_text(data.get("content")))
+    msg = entry.get("message") if isinstance(entry.get("message"), dict) else entry
+    if (msg.get("role") or etype) != "user":
+        return False
+    content = msg.get("content")
+    if _is_tool_result_list(content) or any(isinstance(b, dict) and b.get("type") == "tool_result" for b in (content if isinstance(content, list) else ())):
+        return False
+    return _is_challenge(_extract_content_text(content))
 
 
 def _parse_args_dict(raw: Any) -> dict[str, Any]:
@@ -337,8 +375,82 @@ def _parse_args_dict(raw: Any) -> dict[str, Any]:
     return {}
 
 
-def _completed_commands(entries: list[dict[str, Any]]) -> dict[str, list[str]]:
-    """Normalize Codex subprocess results independently of the JS wrapper."""
+def _extract_agy_command_output(raw_content: str) -> str:
+    text = raw_content or ""
+    if "<truncated " in text and (m := _AGY_SPILL_RE.search(text)):
+        norm_spill = _gate._norm(m.group(1))
+        if "/.system_generated/steps/" in norm_spill and not _gate._is_unc_path(norm_spill):
+            spill = Path(norm_spill)
+            try:
+                if spill.is_file() and spill.stat().st_size <= 2_097_152:
+                    text = spill.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                pass
+    return text.split("\nCommand output:\n", 1)[1] if "\nCommand output:\n" in text else text
+
+
+def _record_completed_cmd(
+    results: dict[str, list[str]], cmd: str, cwd: str, succeeded: bool, output: str,
+) -> None:
+    calls = _gate.plan_invocations(cmd)
+    if not calls:
+        return
+    paths = results.setdefault(cmd, [])
+    if succeeded:
+        _append_unique(paths, _gate.completed_plan_paths(calls, cwd, output))
+
+
+def _collect_agy_and_claude_results(
+    entries: list[dict[str, Any]], default_cwd: str, results: dict[str, list[str]],
+) -> None:
+    claude_calls: dict[str, tuple[str, str]] = {}
+    bg_tasks: dict[str, tuple[str, str]] = {}
+    for idx, entry in enumerate(entries):
+        etype = entry.get("type")
+        if etype == "PLANNER_RESPONSE":
+            tcalls = entry.get("tool_calls") or []
+            j = idx + 1
+            while j < len(entries) and entries[j].get("type") == "GENERIC" and (j - idx - 1) < len(tcalls):
+                call, gen = tcalls[j - idx - 1], entries[j]
+                j += 1
+                if not isinstance(call, dict):
+                    continue
+                tname = FAST_ALIASES.get(str(call.get("name", "")), str(call.get("name", "")))
+                if tname not in CMD_TOOLS:
+                    continue
+                cargs = call.get("args") if isinstance(call.get("args"), dict) else {}
+                cmd = str(_unquote_arg(cargs.get("CommandLine", cargs.get("command", cargs.get("cmd", "")))) or "")
+                cmd_cwd = str(_unquote_arg(cargs.get("cwd")) or default_cwd)
+                gcontent = str(gen.get("content") or "")
+                if isinstance(gen.get("exit_code"), int):
+                    _record_completed_cmd(results, cmd, cmd_cwd, gen["exit_code"] == 0, _extract_agy_command_output(gcontent))
+                elif (bm := _AGY_BG_TASK_RE.search(gcontent)):
+                    bg_tasks[bm.group(1)] = (cmd, cmd_cwd)
+        elif etype == "SYSTEM_MESSAGE" and bg_tasks:
+            for dm in _AGY_BG_DONE_RE.finditer(str(entry.get("content") or "")):
+                if dm.group(1) in bg_tasks:
+                    cmd, cmd_cwd = bg_tasks[dm.group(1)]
+                    _record_completed_cmd(results, cmd, cmd_cwd, int(dm.group(2)) == 0, dm.group(3) or "")
+        else:
+            msg = entry.get("message") if isinstance(entry.get("message"), dict) else entry
+            role, content = msg.get("role") or etype, msg.get("content")
+            if role == "assistant" and isinstance(content, list):
+                for b in content:
+                    if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("id"):
+                        tname = FAST_ALIASES.get(str(b.get("name") or ""), str(b.get("name") or ""))
+                        inp = b.get("input") if isinstance(b.get("input"), dict) else {}
+                        if tname in CMD_TOOLS:
+                            cmd = str(inp.get("command") or inp.get("cmd") or inp.get("CommandLine") or "")
+                            claude_calls[str(b["id"])] = (cmd, str(inp.get("cwd") or default_cwd))
+            elif role == "user" and isinstance(content, list) and claude_calls:
+                for b in content:
+                    if isinstance(b, dict) and b.get("type") == "tool_result" and str(b.get("tool_use_id") or "") in claude_calls:
+                        cmd, cmd_cwd = claude_calls[str(b["tool_use_id"])]
+                        _record_completed_cmd(results, cmd, cmd_cwd, not bool(b.get("is_error")), _extract_content_text(b.get("content")))
+
+
+def _completed_commands(entries: list[dict[str, Any]], default_cwd: str = "") -> dict[str, list[str]]:
+    """Normalize completed subprocess results across Codex, Antigravity, and Claude-family transcripts."""
     results: dict[str, list[str]] = {}
     for entry in entries:
         payload = entry.get("payload")
@@ -351,17 +463,13 @@ def _completed_commands(entries: list[dict[str, Any]]) -> dict[str, list[str]]:
         if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
             continue
         cmd = argv[-1] if len(argv) == 1 or argv[-2].lower() in ("-command", "-c", "-lc") else shlex.join(argv)
-        calls = _gate.plan_invocations(cmd)
-        if not calls:
-            continue
-        paths = results.setdefault(cmd, [])
-        if item.get("status") == "completed" and item.get("exit_code") == 0:
-            _append_unique(paths, _gate.completed_plan_paths(
-                calls, str(item.get("cwd") or ""), str(item.get("aggregated_output") or "")))
+        ok = item.get("status") == "completed" and item.get("exit_code") == 0
+        _record_completed_cmd(results, cmd, str(item.get("cwd") or default_cwd), ok, str(item.get("aggregated_output") or ""))
+    _collect_agy_and_claude_results(entries, default_cwd, results)
     return results
 
 
-def _extract_turn_summary(entries: list[dict[str, Any]]) -> tuple[str, dict[str, Any]]:
+def _extract_turn_summary(entries: list[dict[str, Any]], default_cwd: str = "") -> tuple[str, dict[str, Any]]:
     last_user_idx, user_text = -1, ""
     for idx, entry in enumerate(entries):
         is_human, text = _is_human_turn_entry(entry)
@@ -373,7 +481,7 @@ def _extract_turn_summary(entries: list[dict[str, Any]]) -> tuple[str, dict[str,
         "read_plan_paths": [], "last_user_idx": last_user_idx, "final_reply": "",
     }
     turn = entries[last_user_idx + 1:] if last_user_idx >= 0 else entries
-    results = _completed_commands(turn)
+    results = _completed_commands(turn, default_cwd)
     state["_completed_commands"] = tuple(results)
     for paths in results.values():
         if paths:
@@ -393,10 +501,10 @@ def _extract_turn_summary(entries: list[dict[str, Any]]) -> tuple[str, dict[str,
                 state["final_reply"] = _extract_content_text(pl.get("content")) or state["final_reply"]
             elif ptype in ("function_call", "custom_tool_call"):
                 _record_tool_call(str(pl.get("name", "")), _parse_args_dict(pl.get("arguments") if ptype == "function_call" else pl.get("input")), state)
-            elif _entry_contains_challenge(entry):
+            elif _is_injected_challenge_entry(entry):
                 state["already_challenged"] = True
         elif etype == "assistant/message":
-            data = entry.get("data") if isinstance(entry.get("data"), dict) else {}
+            data = entry.get("data") if isinstance(data := entry.get("data"), dict) else {}
             msg_obj = data.get("message") if isinstance(data.get("message"), dict) else data
             state["final_reply"] = _extract_content_text(msg_obj.get("content")) or state["final_reply"]
         elif etype == "tool/call":
@@ -410,7 +518,7 @@ def _extract_turn_summary(entries: list[dict[str, Any]]) -> tuple[str, dict[str,
                 for block in (content if isinstance(content, list) else ()):
                     if isinstance(block, dict) and block.get("type") == "tool_use":
                         _record_tool_call(str(block.get("name", "")), block.get("input") if isinstance(block.get("input"), dict) else {}, state)
-            elif _entry_contains_challenge(entry):
+            elif _is_injected_challenge_entry(entry):
                 state["already_challenged"] = True
     state.pop("_completed_commands", None)
     return (user_text, state)
@@ -488,7 +596,32 @@ def _turn_sig(payload: dict[str, Any], last_user_idx: int, user_text: str) -> st
     return hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()[:24] if raw else ""
 
 
-def _merge_inline_summary(state: dict[str, Any], payload: dict[str, Any]) -> None:
+def _merge_inline_shell_commands(state: dict[str, Any], shell_cmds: Any, default_cwd: str) -> None:
+    if not isinstance(shell_cmds, list):
+        return
+    cmd_results: dict[str, list[str]] = {}
+    for item in shell_cmds:
+        if not isinstance(item, dict) or not isinstance(item.get("command"), str):
+            continue
+        cmd, cmd_cwd = item["command"], str(item.get("cwd") or default_cwd)
+        has_res, is_err = bool(item.get("has_result", True)), bool(item.get("is_error"))
+        if has_res and _gate.plan_invocations(cmd):
+            _record_completed_cmd(cmd_results, cmd, cmd_cwd, not is_err, str(item.get("output") or ""))
+        elif not is_err:
+            w, wpaths, rpaths = _gate.extract_shell_plan_writes(cmd)
+            if w:
+                state["created_plan"] = True
+            _append_unique(state["written_plan_paths"], wpaths)
+            _append_unique(state["read_plan_paths"], rpaths)
+            if _gate.is_orca_dispatch_command(cmd):
+                state["dispatched_worker"] = True
+    for paths in cmd_results.values():
+        if paths:
+            state["created_plan"] = True
+            _append_unique(state["written_plan_paths"], paths)
+
+
+def _merge_inline_summary(state: dict[str, Any], payload: dict[str, Any], default_cwd: str = "") -> None:
     inline = payload.get("turn_summary")
     if isinstance(inline, dict):
         for key in ("created_plan", "edited_code", "inspected_code", "asked_user", "already_challenged", "dispatched_worker"):
@@ -502,14 +635,16 @@ def _merge_inline_summary(state: dict[str, Any], payload: dict[str, Any]) -> Non
         for src, dst in (("written", "written_plan_paths"), ("read", "read_plan_paths")):
             if isinstance(plan_paths.get(src), list):
                 _append_unique(state[dst], [str(x) for x in plan_paths[src] if isinstance(x, str)])
+    _merge_inline_shell_commands(state, payload.get("shell_commands"), default_cwd)
 
 
 def _parse_turn_context(payload: dict[str, Any], fallback_cwd: str) -> tuple[str, str, str, list[str], str, dict[str, Any], str]:
     dialect = _detect_dialect(payload)
     transcript_path = str(payload.get("transcriptPath") or payload.get("transcript_path") or "")
     skey, session_paths = _session_key(payload, transcript_path, fallback_cwd), _collect_session_paths(payload, fallback_cwd)
-    transcript_user, state = _extract_turn_summary(_read_jsonl(transcript_path))
-    _merge_inline_summary(state, payload)
+    default_cwd = session_paths[0] if session_paths else fallback_cwd
+    transcript_user, state = _extract_turn_summary(_read_jsonl(transcript_path), default_cwd)
+    _merge_inline_summary(state, payload, default_cwd)
     user_text = _extract_user_text(str(payload.get("lastUserInput") or payload.get("prompt") or "")) or transcript_user
     return (dialect, transcript_path, skey, session_paths, user_text, state, _turn_sig(payload, state["last_user_idx"], user_text))
 

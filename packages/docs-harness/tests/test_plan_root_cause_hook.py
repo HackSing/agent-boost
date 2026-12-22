@@ -429,7 +429,14 @@ class StopHookDeterministicGateTest(unittest.TestCase):
         proc = subprocess.run(
             [node, "--input-type=module", "-e", js],
             cwd=str(ROOT),
-            env={**hook_mod.os.environ, "DOCS_HARNESS_PLAN_ATTESTATION_FILE": str(self.attest), "DOCS_HARNESS_HOOK_LOG": "off"},
+            env={
+                **hook_mod.os.environ,
+                "DOCS_HARNESS_PLAN_ATTESTATION_FILE": str(self.attest),
+                "DOCS_HARNESS_HOOK_LOG": "off",
+                "TEMP": str(self.tmp_dir),
+                "TMP": str(self.tmp_dir),
+                "TMPDIR": str(self.tmp_dir),
+            },
             text=True,
             encoding="utf-8",
             capture_output=True,
@@ -441,6 +448,99 @@ class StopHookDeterministicGateTest(unittest.TestCase):
         self.assertEqual(result["plugin"], "docs-harness-stop-hook")
         self.assertTrue(result["hasPreExec"])
         self.assertIn("[Docs Harness 补查]", result["text"])
+
+    def test_reading_hook_source_and_user_mentions_never_false_bypass_challenge(self) -> None:
+        repo = self.tmp_dir / "repo-challenge"
+        plan_json = repo / "docs" / "plans" / "wake-fix.json"
+        plan_md = repo / "docs" / "plans" / "wake-fix.md"
+        plan_json.parent.mkdir(parents=True)
+        plan_json.write_text('{"status":"frozen"}\n', encoding="utf-8")
+        plan_md.write_text("> 状态：有效\n<!-- docs-harness:plan-document/v1 -->\n# Wake Fix\n", encoding="utf-8")
+        spill_dir = self.tmp_dir / ".system_generated" / "steps" / "137"
+        spill_dir.mkdir(parents=True)
+        spill_file = spill_dir / "output.txt"
+        full_receipt = json.dumps({
+            "status": "frozen",
+            "plan_ref": "docs/plans/wake-fix.json",
+            "document_ref": "docs/plans/wake-fix.md",
+            "padding": "X" * 2048,
+        }, ensure_ascii=False, indent=2)
+        spill_file.write_text("Command exited with code 0.\n\nCommand output:\n" + full_receipt, encoding="utf-8")
+        cmd = (
+            'python scripts/harness.py plan create --output "docs/plans/wake-fix.json" --dry-run --json; '
+            'if ($LASTEXITCODE -eq 0) { python scripts/harness.py plan create --output "docs/plans/wake-fix.json" --json }'
+        )
+
+        # 1. Dry-run failure where conditional create branch did NOT execute -> must NOT false-trigger.
+        t_dry_fail = self._write_jsonl("agy_dry_fail.jsonl", [
+            {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "<USER_REQUEST>\n出方案，看看为什么没触发 [Docs Harness 补查]\n</USER_REQUEST>"},
+            {"source": "MODEL", "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": json.dumps(cmd)}}]},
+            {"source": "MODEL", "type": "GENERIC", "exit_code": 0, "content": 'Command exited with code 0.\n\nCommand output:\n{"status":"dry_run_invalid","errors":[{"code":"x"}]}'},
+            {"source": "MODEL", "type": "PLANNER_RESPONSE", "content": "预检未通过。"},
+        ])
+        self.assertEqual(evaluate_stop({
+            "hookEventName": "Stop", "terminationReason": "NO_TOOL_CALL", "fullyIdle": True,
+            "continuationActive": False, "conversationId": "conv-dry-fail", "cwd": str(repo),
+            "transcriptPath": t_dry_fail, "lastUserInput": "出方案",
+        }, guard_cache_path=self.tmp_dir / "g_dry_fail.json", attestation_path=self.attest), {})
+
+        # 2. Turn reads hook source containing [Docs Harness 补查], mentions it in USER_EXPLICIT,
+        #    and has truncated plan create output spilled to steps/137/output.txt -> MUST trigger!
+        truncated_generic = (
+            f"The tool's output was truncated due to being too long. You can find the full output in a file at {spill_file.as_uri()}.\n\n"
+            'Command exited with code 0.\n\nCommand output:\n{"status":"dry_run_valid"}\n<truncated 2000 bytes>\n'
+        )
+        entries = [
+            {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "<USER_REQUEST>\n刚才为什么没触发 [Docs Harness 补查]？现在输出方案\n</USER_REQUEST>"},
+            {"source": "MODEL", "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "read_file", "args": {"Path": '"scripts/plan_root_cause_hook.py"'}}]},
+            {"source": "MODEL", "type": "GENERIC", "content": 'Showing lines 1-50\n34: _CHALLENGE_CHECKS = "[Docs Harness 补查]"\n35: _LEGACY = "这是最小的治本方案吗？请只做 1 轮"'},
+            {"source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": '<SYSTEM_MESSAGE>\n[Message] Task id "t1" finished with result:\nCommand exited with code 0.\n\nCommand output:\nmatched [Docs Harness 补查]\n</SYSTEM_MESSAGE>'},
+            {"source": "MODEL", "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": json.dumps(cmd)}}]},
+            {"source": "MODEL", "type": "GENERIC", "exit_code": 0, "content": truncated_generic},
+            {"source": "MODEL", "type": "PLANNER_RESPONSE", "content": "方案已生成。"},
+        ]
+        t_real = self._write_jsonl("agy_real_hit.jsonl", entries)
+        diag = self.tmp_dir / "diag_real_hit.jsonl"
+        hit = evaluate_stop({
+            "hookEventName": "Stop", "terminationReason": "NO_TOOL_CALL", "fullyIdle": True,
+            "continuationActive": False, "conversationId": "conv-real-hit", "cwd": str(repo),
+            "transcriptPath": t_real, "lastUserInput": "刚才为什么没触发 [Docs Harness 补查]？现在输出方案",
+        }, guard_cache_path=self.tmp_dir / "g_real_hit.json", attestation_path=self.attest, diag_log_path=diag)
+        self.assertEqual(hit, {"decision": "continue", "reason": ANTIGRAVITY_CHALLENGE_REASON})
+
+        # 3. Real Antigravity SYSTEM_MESSAGE challenge record completes attestation for BOTH .json and .md.
+        entries_after = entries + [
+            {"source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": f"The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\nStop hook blocked termination: {ANTIGRAVITY_CHALLENGE_REASON}\n</SYSTEM_MESSAGE>"},
+            {"source": "MODEL", "type": "PLANNER_RESPONSE", "content": "已完成 1 轮治本核查。"},
+        ]
+        t_after = self._write_jsonl("agy_real_after.jsonl", entries_after)
+        after = evaluate_stop({
+            "hookEventName": "Stop", "terminationReason": "NO_TOOL_CALL", "fullyIdle": True,
+            "continuationActive": False, "conversationId": "conv-real-hit", "cwd": str(repo),
+            "transcriptPath": t_after, "lastUserInput": "刚才为什么没触发 [Docs Harness 补查]？现在输出方案",
+        }, guard_cache_path=self.tmp_dir / "g_real_after.json", attestation_path=self.attest, diag_log_path=diag)
+        self.assertEqual(after, {})
+        ver = verify_plan_paths([plan_json, plan_md], store_path=self.attest)
+        self.assertEqual(len(ver["verified"]), 2)
+
+        # 4. Claude dialect: tool_result reading hook source does not set already_challenged,
+        #    and failed Bash plan create (is_error=True) does not false-trigger.
+        t_claude_fail = self._write_jsonl("claude_fail.jsonl", [
+            {"type": "user", "message": {"role": "user", "content": "出个方案"}},
+            {"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": "tu_read", "name": "Read", "input": {"file_path": "plan_root_cause_hook.py"}},
+                {"type": "tool_use", "id": "tu_cmd", "name": "Bash", "input": {"command": "python3 scripts/harness.py plan create --output docs/plans/wake-fix.json"}},
+            ]}},
+            {"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "tu_read", "content": '_CHALLENGE_CHECKS = "[Docs Harness 补查]"'},
+                {"type": "tool_result", "tool_use_id": "tu_cmd", "is_error": True, "content": "Error: missing --selection"},
+            ]}},
+            {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "创建失败。"}]}},
+        ])
+        self.assertEqual(evaluate_stop({
+            "hook_event_name": "Stop", "session_id": "claude-fail-1", "stop_hook_active": False,
+            "cwd": str(repo), "transcript_path": t_claude_fail, "last_assistant_message": "创建失败。",
+        }, guard_cache_path=self.tmp_dir / "g_claude_fail.json", attestation_path=self.attest), {})
 
 
 if __name__ == "__main__":

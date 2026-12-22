@@ -30,7 +30,7 @@ _NON_PLAN_ARTIFACT_RE = re.compile(r"(mockup|wireframe|prototype|visual[_-]?prev
 _EXCLUDED_PLAN_PREFIX_RE = re.compile(r"(^|/)(tests?|__tests__|fixtures|testdata|mocks|examples|node_modules|\.git)/", re.I)
 _PLAN_SUFFIX_RE = re.compile(
     r"(?:^|/)((?:docs/|\.docs-harness/)?plans/(?!archive/)[^/]+(?:/[^/]+)*\.(?:md|json)"
-    r"|brain/[^/]+/[^/]*plan[^/]*\.md|implementation_plan\.md)$", re.I,
+    r"|brain/[^/]+/(?:[^/]*[_.-])?plan(?:[_.-][^/]*)?\.md|implementation_plan\.md)$", re.I,
 )
 _INLINE_PLAN_PATH_RE = re.compile(
     r"""(?<![A-Za-z0-9_])((?:file://)?(?:[A-Za-z]:)?(?:[^\s"'`<>|;()\[\]{}]*[\\/])?(?:docs[\\/]plans[\\/]|\.docs-harness[\\/]plans[\\/]|plans[\\/])[^\s"'`<>|;()\[\]{},，。；：！？]+\.(?:md|json)|(?:file://)?(?:[A-Za-z]:)?(?:[^\s"'`<>|;()\[\]{}]*[\\/])?implementation_plan\.md)""",
@@ -48,9 +48,14 @@ _PS_GET_CMD_RE = re.compile(
     r"^\$?\(\s*Get-Command\s+(?:-Name\s+)?(python[\d.]*|py)(?:\.exe)?(?:\s+[^)]*)?\)\.(?:Source|Path|Definition)$", re.I,
 )
 _SHELL_TOK_RE = re.compile(
-    r"""@'[ \t]*\n(?:[\s\S]*?\n)?'@|@"[ \t]*\n(?:[\s\S]*?\n)?"@|(?:^|(?<=[\s;&|]))#[^\n]*|&&|\|\||[;|\n]|(?:\\|`)[ \t]*\n|<<<|<<-?|(?:&|[0-9*])?>>?&[0-9-]+|(?:&|[0-9*])?>>?\|?|"(?:\\["\\]|`["`$]|[^"\\`]|\\(?![\\"])|`(?![`"$]))*"|'[^']*'|[ \t\r]+|(?:\\['"]|`['";|&`]|[^\s;&|"'`\\<>]|\\(?!['"]))+|[\\`"'><]""",
+    r"""@'[ \t]*\n(?:[\s\S]*?\n)?'@|@"[ \t]*\n(?:[\s\S]*?\n)?"@|(?:^|(?<=[\s;&|({]))#[^\n]*|&&|\|\||(?:[$@])?\(|[;|\n){}]|(?:\\|`)[ \t]*\n|<<<|<<-?|(?:&|[0-9*])?>>?&[0-9-]+|(?:&|[0-9*])?>>?\|?|"(?:\\["\\]|`["`$]|[^"\\`]|\\(?![\\"])|`(?![`"$]))*"|'[^']*'|[ \t\r]+|(?:\$\{[^}\s]+\}|@\{[^{}]*\}|\{[^{}\s'"]+,[^{}\s'"]*\}|\\['"]|`['";|&`(){}]|\$(?![({])|@(?![({])|[^\s;&|"'`\\<>(){}$@]+|\\(?!['"]))+|[\\`"'><]""",
     re.M,
 )
+_CONTROL_PREFIX_WORDS = frozenset({
+    "if", "then", "elif", "elseif", "else", "do", "while", "until",
+    "try", "finally", "!", "time", "nohup", "command",
+})
+_CMD_GROUP_PREFIX_WORDS = frozenset({"then", "else", "do", "try", "finally", "!"})
 _FD_REDIRECT_RE = re.compile(r"^(?:&|[0-9*])?>>?&[0-9-]+$")
 _FILE_REDIRECT_RE = re.compile(r"^(?:&|[0-9*])?>>?\|?$")
 _DQ_UNESCAPE_RE = re.compile(r'`(["`$])|(?<!^)\\(["\\])')
@@ -359,33 +364,50 @@ def _consume_heredocs(text: str, pos: int, pending: list[tuple[list[str], str, b
     return pos
 
 
+def _flush_scan_buf(
+    buf: list[str], mode: str, strip_tabs: bool, tokens: list[str],
+    redirects: list[str], heredocs: list[str], pending_heredocs: list[tuple[list[str], str, bool]],
+) -> str:
+    if not buf:
+        return mode
+    val = "".join(buf)
+    buf.clear()
+    if mode == "redirect":
+        redirects.append(val)
+    elif mode == "heredoc":
+        delim = val[1:] if val.startswith("\\") else val
+        if delim and not delim.isdigit():
+            pending_heredocs.append((heredocs, delim, strip_tabs))
+    else:
+        tokens.append(val)
+    return ""
+
+
+def _can_open_subshell(raw: str, tokens: list[str], buf: list[str], mode: str) -> bool:
+    is_lhs = len(buf) == 1 and buf[0].endswith("=") and buf[0][:-1].isidentifier()
+    only_prefix = all(
+        t.lower() in _CMD_GROUP_PREFIX_WORDS
+        or (not t.startswith("-") and "=" in t and t.split("=", 1)[0].isidentifier())
+        for t in tokens
+    )
+    return only_prefix and ((not buf and not mode) or (raw != "(" and is_lhs))
+
+
 def _scan_shell_records(cmd: str) -> list[tuple[list[str], list[str], list[str]]]:
     text = (cmd or "").replace("\r\n", "\n")
     records: list[tuple[list[str], list[str], list[str]]] = []
     tokens, redirects, heredocs, buf = [], [], [], []
     pending_heredocs: list[tuple[list[str], str, bool]] = []
-    mode, strip_tabs, pos = "", False, 0
+    mode, strip_tabs, pos, subshell_depth, expr_paren = "", False, 0, 0, 0
 
     def flush_buf() -> None:
         nonlocal mode
-        if not buf:
-            return
-        val = "".join(buf)
-        buf.clear()
-        if mode == "redirect":
-            redirects.append(val)
-        elif mode == "heredoc":
-            delim = val[1:] if val.startswith("\\") else val
-            if delim and not delim.isdigit():
-                pending_heredocs.append((heredocs, delim, strip_tabs))
-        else:
-            tokens.append(val)
-        mode = ""
+        mode = _flush_scan_buf(buf, mode, strip_tabs, tokens, redirects, heredocs, pending_heredocs)
 
     def flush_seg() -> None:
-        nonlocal tokens, redirects, heredocs, mode
+        nonlocal tokens, redirects, heredocs, mode, expr_paren
         flush_buf()
-        mode = ""
+        mode, expr_paren = "", 0
         if tokens or redirects or heredocs:
             records.append((tokens, redirects, heredocs))
             tokens, redirects, heredocs = [], [], []
@@ -398,32 +420,44 @@ def _scan_shell_records(cmd: str) -> list[tuple[list[str], list[str], list[str]]
         raw, pos = match.group(0), match.end()
         if raw.startswith("#") and not buf:
             continue
-        if raw in ("&&", "||", ";", "|", "\n"):
+        if raw in ("&&", "||", ";", "|", "\n", "{", "}"):
             flush_seg()
             if raw == "\n" and pending_heredocs:
                 pos = _consume_heredocs(text, pos, pending_heredocs)
             continue
+        if raw in ("(", "$(", "@("):
+            if _can_open_subshell(raw, tokens, buf, mode):
+                buf.clear()
+                subshell_depth += 1
+            else:
+                expr_paren += 1
+                buf.append(raw)
+            continue
+        if raw == ")":
+            if expr_paren > 0:
+                expr_paren -= 1
+                buf.append(")")
+            elif subshell_depth > 0:
+                subshell_depth -= 1
+                flush_seg()
+            else:
+                buf.append(")")
+            continue
         if raw[0] in (" ", "\t", "\r") or raw.endswith("\n") and not (raw.startswith(("@'", '@"'))):
             flush_buf()
             continue
-        if raw == "<<<":
+        if raw in ("<<<", "<<", "<<-"):
             flush_buf()
-            mode = ""
-            continue
-        if raw in ("<<", "<<-"):
-            flush_buf()
-            mode, strip_tabs = "heredoc", raw.endswith("-")
+            mode, strip_tabs = ("" if raw == "<<<" else "heredoc"), raw.endswith("-")
             continue
         if _FD_REDIRECT_RE.fullmatch(raw) or _FILE_REDIRECT_RE.fullmatch(raw):
             if buf and (raw[0].isdigit() or raw[0] == "*"):
                 buf.append(raw[0])
                 raw = raw[1:]
             flush_buf()
-            if _FILE_REDIRECT_RE.fullmatch(raw):
-                mode = "redirect"
+            mode = "redirect" if _FILE_REDIRECT_RE.fullmatch(raw) else mode
             continue
-        decoded, _ = _decode_shell_token(raw)
-        buf.append(decoded)
+        buf.append(_decode_shell_token(raw)[0])
     flush_seg()
     return records
 
@@ -432,7 +466,18 @@ def _scan_shell_segments(cmd: str) -> list[list[str]]:
     return [tokens for tokens, _, _ in _scan_shell_records(cmd) if tokens]
 
 
-def _consume_ps_assignment(tokens: list[str], ps_vars: dict[str, str]) -> bool:
+def _unwrap_rhs_command(rhs: list[str]) -> list[str]:
+    out = list(rhs)
+    for prefix in ("$(", "@(", "("):
+        if out and out[0].startswith(prefix) and out[-1].endswith(")"):
+            out[0] = out[0][len(prefix):]
+            out[-1] = out[-1][:-1]
+            out = [t for t in out if t]
+            break
+    return out
+
+
+def _resolve_ps_assignment(tokens: list[str], ps_vars: dict[str, str]) -> list[str] | None:
     head = tokens[0]
     if "=" in head:
         left, right = head.split("=", 1)
@@ -442,27 +487,34 @@ def _consume_ps_assignment(tokens: list[str], ps_vars: dict[str, str]) -> bool:
         key = _ps_var_key(head)
         rhs = ([tokens[1][1:]] if tokens[1][1:] else []) + tokens[2:]
     else:
-        return False
+        return None
     if key is None:
-        return False
+        return None
     if len(rhs) == 1:
         val_key = _ps_var_key(rhs[0])
         ps_vars[key] = ps_vars.get(val_key, rhs[0]) if val_key else rhs[0]
-    elif (match := _PS_GET_CMD_RE.fullmatch(" ".join(rhs))):
+        return []
+    if (match := _PS_GET_CMD_RE.fullmatch(" ".join(rhs))):
         ps_vars[key] = match.group(1)
-    else:
-        ps_vars.pop(key, None)
-    return True
+        return []
+    ps_vars.pop(key, None)
+    return _unwrap_rhs_command(rhs)
 
 
 def _strip_shell_prefixes(tokens: list[str]) -> list[str]:
     i = 0
-    while i < len(tokens) and "=" in tokens[i] and not tokens[i].startswith("-") and tokens[i].split("=", 1)[0].isidentifier():
-        i += 1
-    if i < len(tokens) and tokens[i] == "env":
-        i += 1
-        while i < len(tokens) and (tokens[i].startswith("-") or "=" in tokens[i]):
+    while True:
+        prev = i
+        while i < len(tokens) - 1 and tokens[i].lower() in _CONTROL_PREFIX_WORDS:
             i += 1
+        while i < len(tokens) and "=" in tokens[i] and not tokens[i].startswith("-") and tokens[i].split("=", 1)[0].isidentifier():
+            i += 1
+        if i < len(tokens) and tokens[i] == "env":
+            i += 1
+            while i < len(tokens) and (tokens[i].startswith("-") or "=" in tokens[i]):
+                i += 1
+        if i == prev:
+            break
     tokens = tokens[i:]
     if not tokens:
         return []
@@ -490,11 +542,15 @@ def _split_shell_records(cmd: str) -> list[tuple[list[str], list[str], list[str]
             break
         ps_vars: dict[str, str] = {}
         for tokens, redirects, heredocs in _scan_shell_records(queue.pop(0)):
-            if tokens and _consume_ps_assignment(tokens, ps_vars):
-                if redirects or heredocs:
-                    records.append(([], redirects, heredocs))
-                continue
-            tokens = _strip_shell_prefixes(tokens) if tokens else []
+            if tokens:
+                tokens = _strip_shell_prefixes(tokens)
+                assigned = _resolve_ps_assignment(tokens, ps_vars) if tokens else None
+                if assigned is not None:
+                    if not assigned:
+                        if redirects or heredocs:
+                            records.append(([], redirects, heredocs))
+                        continue
+                    tokens = _strip_shell_prefixes(assigned)
             if ps_vars:
                 tokens = [ps_vars.get(k, t) if (k := _ps_var_key(t)) else t for t in tokens]
                 redirects = [ps_vars.get(k, r) if (k := _ps_var_key(r)) else r for r in redirects]
@@ -547,10 +603,35 @@ def _named_plan_paths(calls: list[list[str]], cwd: str = "") -> list[str]:
 
 # The CLI can print plain key/value lines or JSON. Pipelines can truncate
 # the JSON after its header, so read complete fields, independent of order.
-_RESULT_FIELD = re.compile(
+_RESULT_TOKEN_RE = re.compile(
     r'(?m)(?:^|[,{])\s*"?(status|plan_ref|document_ref)"?\s*:\s*'
     r'(?:"((?:[^"\\]|\\.)*)"|([^",\r\n}]+))'
+    r'|"(?:[^"\\]|\\.)*"'
+    r'|([{}])'
 )
+_KNOWN_HARNESS_STATUSES = frozenset({
+    "frozen", "amended", "dry_run_valid", "dry_run_invalid", "error",
+})
+
+
+def _append_receipt_paths(calls: list[list[str]], cwd: str, status: str, plan: str, doc: str, paths: list[str]) -> None:
+    action = {"frozen": "create", "amended": "amend"}.get(status)
+    call = next((c for c in calls if c[2] == action), None)
+    if call is None:
+        return
+    calls.remove(call)
+    target = _norm(_flag_value(call, "--target") or ".")
+    if _is_unc_path(target) or not plan.endswith(".json") or doc != plan[:-5] + ".md":
+        return
+    if not all(is_plan_artifact_path(p) and not Path(p).anchor and ".." not in Path(p).parts for p in (plan, doc)):
+        return
+    if cwd:
+        root = Path(cwd) / target
+        if root.is_absolute():
+            paths.extend(str(root / p) for p in (plan, doc))
+    else:
+        base = Path(target)
+        paths.extend((base / p).as_posix() if target not in ("", ".") else p for p in (plan, doc))
 
 
 def completed_plan_paths(invocations: list[list[str]], cwd: str, output: str) -> list[str]:
@@ -560,29 +641,41 @@ def completed_plan_paths(invocations: list[list[str]], cwd: str, output: str) ->
     if _is_unc_path(cwd):
         return []
     if not output.strip():
-        # A silent invocation still has a named destination in the CLI arguments.
         return _named_plan_paths(calls, cwd)
-    paths = []
+    paths: list[str] = []
     fields: dict[str, str] = {}
-    for key, quoted, plain in _RESULT_FIELD.findall(output):
+    depth, saw_status = 0, False
+    for m in _RESULT_TOKEN_RE.finditer(output):
+        key, quoted, plain, brace = m.group(1), m.group(2), m.group(3), m.group(4)
+        if brace:
+            if brace == "{":
+                if depth == 0:
+                    fields.clear()
+                depth += 1
+            else:
+                depth = max(0, depth - 1)
+                if depth == 0:
+                    fields.clear()
+            continue
+        if key is None:
+            continue
+        if m.group(0).lstrip().startswith("{"):
+            if depth == 0:
+                fields.clear()
+            depth += 1
+        if depth > 1:
+            continue
+        val = (quoted or plain).strip()
+        if key == "status" and val in _KNOWN_HARNESS_STATUSES:
+            saw_status = True
         if key in fields:
             fields.clear()
-        fields[key] = (quoted or plain).strip()
-        if len(fields) != 3:
-            continue
-        status, plan, doc = fields["status"], fields["plan_ref"], fields["document_ref"]
-        fields.clear()
-        action = {"frozen": "create", "amended": "amend"}.get(status)
-        call = next((c for c in calls if c[2] == action), None)
-        if call is None:
-            continue
-        calls.remove(call)
-        target = _flag_value(call, "--target") or "."
-        root = Path(cwd) / target
-        if _is_unc_path(target) or not root.is_absolute() or not plan.endswith(".json") or doc != plan[:-5] + ".md":
-            continue
-        if all(is_plan_artifact_path(p) and not Path(p).anchor and ".." not in Path(p).parts for p in (plan, doc)):
-            paths.extend(str(root / p) for p in (plan, doc))
+        fields[key] = val
+        if len(fields) == 3:
+            _append_receipt_paths(calls, cwd, fields["status"], fields["plan_ref"], fields["document_ref"], paths)
+            fields.clear()
+    if not paths and not saw_status and cwd:
+        return [p for p in _named_plan_paths(calls, cwd) if _safe_is_file(Path(p))]
     return paths
 
 
@@ -719,6 +812,42 @@ def _save_store(store_path: Path, store: dict[str, Any]) -> None:
         pass
 
 
+_MANAGED_PLAN_DOC_MARKER = "<!-- docs-harness:plan-document/v1 -->"
+
+
+def _is_managed_plan_doc(path: Path) -> bool:
+    if not _safe_is_file(path):
+        return False
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as handle:
+            head = [handle.readline() for _ in range(3)]
+        return any(_MANAGED_PLAN_DOC_MARKER in line for line in head)
+    except OSError:
+        return False
+
+
+def _expand_managed_plan_companions(paths: list[Path]) -> list[Path]:
+    expanded: list[Path] = []
+    seen: set[str] = set()
+    for p in paths:
+        candidates = [p]
+        suf = p.suffix.lower()
+        if suf == ".json":
+            md = p.with_suffix(".md")
+            if _is_managed_plan_doc(md):
+                candidates.append(md)
+        elif suf == ".md" and _is_managed_plan_doc(p):
+            js = p.with_suffix(".json")
+            if _safe_is_file(js):
+                candidates.append(js)
+        for item in candidates:
+            c = _canon(item)
+            if c not in seen:
+                seen.add(c)
+                expanded.append(item)
+    return expanded
+
+
 def record_pending_challenge(
     session_hash: str, turn_sig: str, paths: list[Path], *,
     event: str, store_path: Path | None = None, now: float | None = None,
@@ -726,7 +855,7 @@ def record_pending_challenge(
     ts, spath = time.time() if now is None else now, store_path or default_attestation_path()
     store = _load_store(spath, ts)
     canon_paths, hashes = [], {}
-    for p in paths:
+    for p in _expand_managed_plan_companions(paths):
         c, d = _canon(p), hash_file_sha256(p)
         if c not in canon_paths:
             canon_paths.append(c)
@@ -763,7 +892,7 @@ def attest_plan_paths(
 ) -> list[str]:
     ts, spath = time.time() if now is None else now, store_path or default_attestation_path()
     store, attested = _load_store(spath, ts), []
-    for p in paths:
+    for p in _expand_managed_plan_companions(paths):
         digest, canon = hash_file_sha256(p), _canon(p)
         if digest and is_plan_artifact_path(canon):
             store["entries"][_pkey(canon)] = {

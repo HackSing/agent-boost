@@ -11,7 +11,8 @@ export const name = "docs-harness-stop-hook";
 export const inject = [];
 
 const PLUGIN_SOURCE = Object.freeze({ kind: "plugin", plugin: name });
-const isChallenge = text => text.includes("[Docs Harness 补查]") || text.includes("这是最小的治本方案吗？请只做 1 轮");
+const CHALLENGE_HEAD_RE = /^\s*(?:Stop hook blocked termination:\s*)?(?:\[Docs Harness 补查\]|这是最小的治本方案吗？请只做 1 轮)/;
+const isChallenge = text => typeof text === "string" && CHALLENGE_HEAD_RE.test(text);
 const DEFAULT_TIMEOUT_MS = 10_000;
 
 const READ_TOOLS = new Set([
@@ -35,13 +36,17 @@ const QUESTION_TOOLS = new Set([
   "ask_user_question", "ask_question", "user_questions", "AskUserQuestion",
 ]);
 const SHELL_TOOLS = new Set(["bash", "pwsh", "pwsh_persistent", "run_checks"]);
-const PLAN_PATH_RE = /(^|[\\/])((?:docs[\\/]|\.docs-harness[\\/])?plans[\\/](?!archive[\\/]).+\.(md|json)|brain[\\/][^\\/]+[\\/][^\\/]*plan[^\\/]*\.md|implementation_plan\.md)$/i;
+const PLAN_PATH_RE = /(^|[\\/])((?:docs[\\/]|\.docs-harness[\\/])?plans[\\/](?!archive[\\/]).+\.(md|json)|brain[\\/][^\\/]+[\\/](?:[^\\/]*[_.-])?plan(?:[_.-][^\\/]*)?\.md|implementation_plan\.md)$/i;
 const EXCLUDED_PLAN_NAME_RE = /(^|[\\/])(readme|changelog|todo|index|codemap|license|contributing)\.md$/i;
 const NON_CODE_DRAFT_RE = /(^|[\\/])\.docs-harness[\\/](inputs|tasks|reports)[\\/]/i;
 const NON_PLAN_ARTIFACT_NAME_RE = /(mockup|wireframe|prototype|visual[_-]?preview|ui[_-]?preview|walkthrough|screenshot)/i;
 const NON_PLAN_ARTIFACT_SUMMARY_RE = /(模拟图|效果图|设计图|原型图|视觉.{0,4}预览|交互原型|生图|mockup|wireframe|visual\s+preview)/i;
 const PATCH_FILE_RE = /^(?:\*\*\*\s+(?:Add|Update|Delete)\s+File:\s+|\*\*\*\s+Move\s+to:\s+|\+\+\+\s+(?:b\/)?)(.+?)\s*$/gm;
-const HARNESS_PLAN_CREATE_RE = /harness\.py\s+plan\s+(?:create|amend)\b/i;
+const HARNESS_PLAN_CREATE_RE = /harness\.py["']?\s+plan\s+(?:create|amend)\b/i;
+const SHELL_SEG_TOK_RE = /@'[ \t]*\n(?:[\s\S]*?\n)?'@|@"[ \t]*\n(?:[\s\S]*?\n)?"@|(?:^|(?<=[\s;&|({]))#[^\n]*|&&|\|\||[;|\n{}]|"(?:\\.|`["`$]|[^"\\`])*"|'[^']*'|[ \t\r]+|[^\s;&|"'`{}]+|[\\`"']/gm;
+const CONTROL_WORDS = new Set(["if", "then", "elif", "elseif", "else", "do", "while", "until", "try", "finally", "!", "time", "nohup", "command"]);
+const PYTHON_BIN_RE = /^(?:python[\d.]*|py)(?:\.exe)?$/i;
+const RECEIPT_STATUS_RE = /"?status"?\s*:\s*"?(frozen|amended|dry_run_valid|dry_run_invalid|error)"?/g;
 const ORCA_DISPATCH_RE = /\borca(?:-(?:dev|ide|cli))?\s+(?:orchestration\s+(?:worker-start|send\b(?=.*--to\b))|worktree\s+create\b|bot\s+work\b)/i;
 const WORKER_DONE_HINT_RE = /\bworker_done\b/i;
 
@@ -69,7 +74,8 @@ function parseToolArgs(raw) {
 }
 
 function isPlanPath(filePath) {
-  return Boolean(filePath && PLAN_PATH_RE.test(filePath) && !EXCLUDED_PLAN_NAME_RE.test(filePath));
+  const norm = typeof filePath === "string" ? filePath.trim().replace(/^["'`]|["'`]$/g, "") : "";
+  return Boolean(norm && PLAN_PATH_RE.test(norm) && !EXCLUDED_PLAN_NAME_RE.test(norm) && !NON_CODE_DRAFT_RE.test(norm));
 }
 
 function isNonCodeDocPath(filePath) {
@@ -114,13 +120,71 @@ function extractPatchPaths(patchText) {
   return paths;
 }
 
-function recordShellCommand(cmd, summary) {
-  if (HARNESS_PLAN_CREATE_RE.test(cmd) && !cmd.includes("--dry-run")) {
+function splitShellSegments(cmd) {
+  const segs = [];
+  let cur = [], buf = "";
+  const flushTok = () => { if (buf) { cur.push(buf); buf = ""; } };
+  const flushSeg = () => { flushTok(); if (cur.length) { segs.push(cur); cur = []; } };
+  for (const m of String(cmd || "").replace(/\r\n/g, "\n").matchAll(SHELL_SEG_TOK_RE)) {
+    const raw = m[0];
+    if (raw.startsWith("#") && !buf) continue;
+    if (raw === "&&" || raw === "||" || raw === ";" || raw === "|" || raw === "\n" || raw === "{" || raw === "}") { flushSeg(); continue; }
+    if (/^[ \t\r]/.test(raw)) { flushTok(); continue; }
+    buf += (raw.length >= 2 && ((raw[0] === "'" && raw.at(-1) === "'") || (raw[0] === '"' && raw.at(-1) === '"'))) ? raw.slice(1, -1) : raw;
+  }
+  flushSeg();
+  return segs;
+}
+
+function addWrittenPlan(rawPath, summary, planPaths) {
+  const p = typeof rawPath === "string" ? rawPath.trim().replace(/^["'`]|["'`]$/g, "") : "";
+  if (isPlanPath(p)) {
     summary.created_plan = true;
+    if (planPaths && !planPaths.written.includes(p)) planPaths.written.push(p);
   }
-  if (ORCA_DISPATCH_RE.test(cmd)) {
-    summary.dispatched_worker = true;
+}
+
+function recordShellSegment(rawTokens, summary, planPaths) {
+  let t = rawTokens.slice();
+  if (t[0]?.startsWith("(") && t.at(-1)?.endsWith(")")) {
+    t[0] = t[0].slice(1); t[t.length - 1] = t.at(-1).slice(0, -1); t = t.filter(Boolean);
   }
+  while (t.length > 1 && (CONTROL_WORDS.has(t[0].toLowerCase()) || (/^[A-Za-z_]\w*=/.test(t[0])) || t[0] === "&")) t.shift();
+  if (t[0]?.startsWith("&") && t[0].length > 1) t[0] = t[0].slice(1);
+  if (!t.length) return;
+  const base0 = t[0].replace(/\\/g, "/").split("/").pop();
+  let idx = 0;
+  if (PYTHON_BIN_RE.test(base0)) {
+    idx = 1;
+    while (idx < t.length && t[idx].startsWith("-")) {
+      if (t[idx] === "-c" || t[idx] === "-m") return;
+      idx += (t[idx] === "-X" || t[idx] === "-W") ? 2 : 1;
+    }
+  }
+  const scriptBase = (t[idx] || "").replace(/\\/g, "/").split("/").pop().toLowerCase();
+  if (scriptBase === "harness.py" && t[idx + 1] === "plan" && (t[idx + 2] === "create" || t[idx + 2] === "amend")) {
+    const rest = t.slice(idx + 3);
+    if (!rest.includes("--dry-run") && !rest.includes("--help") && !rest.includes("-h")) {
+      summary.created_plan = true;
+      const flag = t[idx + 2] === "create" ? "--output" : "--plan";
+      const fIdx = rest.findIndex(x => x === flag || x.startsWith(flag + "="));
+      if (fIdx >= 0) addWrittenPlan(rest[fIdx].includes("=") ? rest[fIdx].split("=", 2)[1] : rest[fIdx + 1], summary, planPaths);
+    }
+  }
+}
+
+function recordShellCommand(cmd, summary, planPaths = null, result = null) {
+  if (!cmd || result?.isError) return;
+  if (ORCA_DISPATCH_RE.test(cmd)) summary.dispatched_worker = true;
+  if (!HARNESS_PLAN_CREATE_RE.test(cmd)) return;
+  if (result !== null) {
+    const out = String(result.output || "").trim();
+    if (out) {
+      const statuses = [...out.matchAll(RECEIPT_STATUS_RE)].map(m => m[1]);
+      if (!statuses.includes("frozen") && !statuses.includes("amended")) return;
+    }
+  }
+  for (const seg of splitShellSegments(cmd)) recordShellSegment(seg, summary, planPaths);
 }
 
 function recordEditTool(toolName, args, summary, planPaths) {
@@ -141,7 +205,7 @@ function recordEditTool(toolName, args, summary, planPaths) {
   classifyEditedPath(args.path ?? args.Path ?? args.file_path ?? args.filePath, summary, planPaths, Object.keys(meta).length ? meta : null);
 }
 
-function recordToolCall(toolName, rawArgs, summary, planPaths) {
+function recordToolCall(toolName, rawArgs, summary, planPaths, toolResult = null, shellCommands = null, defaultCwd = "") {
   if (!toolName) return;
   toolName = FAST_ALIASES.get(toolName) ?? toolName;
   const args = parseToolArgs(rawArgs);
@@ -173,9 +237,23 @@ function recordToolCall(toolName, rawArgs, summary, planPaths) {
     if (isPlanPath(p) && planPaths && !planPaths.read.includes(p)) planPaths.read.push(p);
   }
   if (SHELL_TOOLS.has(toolName)) {
-    recordShellCommand(String(args.command ?? args.cmd ?? args.CommandLine ?? ""), summary);
+    const cmds = [String(args.command ?? args.cmd ?? args.CommandLine ?? "")];
     if (Array.isArray(args.commands)) {
-      for (const entry of args.commands) recordShellCommand(String(entry?.command ?? ""), summary);
+      for (const entry of args.commands) cmds.push(String(entry?.command ?? ""));
+    }
+    const cmdCwd = String(args.cwd ?? defaultCwd ?? "");
+    for (const c of cmds) {
+      if (!c.trim()) continue;
+      recordShellCommand(c, summary, planPaths, toolResult);
+      if (shellCommands) {
+        shellCommands.push({
+          command: c,
+          cwd: cmdCwd,
+          has_result: toolResult !== null,
+          is_error: Boolean(toolResult?.isError),
+          output: toolResult?.output ?? "",
+        });
+      }
     }
   }
 }
@@ -197,6 +275,21 @@ export function extractDshTurnPayload(agent, turn) {
   }
 
   const turnEvents = lastUserIdx >= 0 ? events.slice(lastUserIdx + 1) : events;
+  const header = agent?.session?.header ?? {};
+  const sessionCwd = String(header.cwd ?? process.cwd());
+  const resultsByCallId = new Map();
+  for (const ev of turnEvents) {
+    if (ev?.type !== "tool/result") continue;
+    const msg = ev.data?.message ?? ev.data ?? {};
+    const cid = String(msg.toolCallId ?? msg.source?.callId ?? ev.data?.callId ?? "");
+    if (cid) {
+      resultsByCallId.set(cid, {
+        isError: Boolean(msg.isError ?? ev.data?.isError),
+        output: extractTextBlocks(msg.content ?? ev.data?.content),
+      });
+    }
+  }
+
   const summary = {
     inspected_code: false,
     edited_code: false,
@@ -206,6 +299,7 @@ export function extractDshTurnPayload(agent, turn) {
     dispatched_worker: false,
   };
   const planPaths = { written: [], read: [] };
+  const shellCommands = [];
   let lastAssistantMessage = "";
 
   for (const ev of turnEvents) {
@@ -224,21 +318,23 @@ export function extractDshTurnPayload(agent, turn) {
       continue;
     }
     if (ev.type === "tool/call") {
-      recordToolCall(String(ev.data?.name ?? ""), ev.data?.arguments, summary, planPaths);
+      const cid = String(ev.data?.callId ?? ev.data?.id ?? "");
+      const res = cid ? (resultsByCallId.get(cid) ?? null) : null;
+      recordToolCall(String(ev.data?.name ?? ""), ev.data?.arguments, summary, planPaths, res, shellCommands, sessionCwd);
     }
   }
 
-  const header = agent?.session?.header ?? {};
   return {
     hook_event_name: "Stop",
     session_id: String(header.id ?? ""),
-    cwd: String(header.cwd ?? process.cwd()),
+    cwd: sessionCwd,
     turn_id: turn !== undefined && turn !== null ? `t${turn}` : `u${lastUserIdx}`,
     stop_hook_active: summary.already_challenged,
     prompt: userText,
     last_assistant_message: lastAssistantMessage,
     turn_summary: summary,
     plan_paths: planPaths,
+    shell_commands: shellCommands,
   };
 }
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -304,6 +305,71 @@ class StopHookReplayAndDiagnosticsTest(unittest.TestCase):
             env=env_bad, text=True, encoding="utf-8", capture_output=True, check=True,
         )
         self.assertEqual(json.loads(proc_bad.stdout), {})
+
+    def test_dsh_chained_dry_run_and_failed_command_receipts(self) -> None:
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not available")
+        repo = self.tmp_dir / "dsh-repo"
+        pjson = repo / "docs" / "plans" / "dsh-chained.json"
+        pmd = repo / "docs" / "plans" / "dsh-chained.md"
+        pjson.parent.mkdir(parents=True)
+        pjson.write_text('{"status":"frozen"}\n', encoding="utf-8")
+        pmd.write_text("> 状态：有效\n<!-- docs-harness:plan-document/v1 -->\n# DSH Chained\n", encoding="utf-8")
+        plugin_url = (ROOT / "scripts" / "dsh_root_cause_plugin.mjs").resolve().as_uri()
+        hook_script = str((ROOT / "scripts" / "plan_root_cause_hook.py").resolve())
+        cmd = "python3 scripts/harness.py plan create --output docs/plans/dsh-chained.json --dry-run --json && python3 scripts/harness.py plan create --output docs/plans/dsh-chained.json --json"
+        receipt = json.dumps({"status": "dry_run_valid"}) + "\n" + json.dumps({
+            "status": "frozen", "plan_ref": "docs/plans/dsh-chained.json", "document_ref": "docs/plans/dsh-chained.md",
+        })
+        js = (
+            f"import {{ apply }} from {json.dumps(plugin_url)};\n"
+            "const listeners = {};\n"
+            "const ctx = { on: (ev, fn) => { listeners[ev] = fn; }, effect: (fn) => fn() };\n"
+            f"apply(ctx, {{ hookScript: {json.dumps(hook_script)}, timeoutMs: 8000 }});\n"
+            "const steered = [];\n"
+            f"const cwd = {json.dumps(str(repo))};\n"
+            "const makeAgent = (id, events) => ({ session: { header: { id, cwd }, events }, steer: (m) => steered.push(m) });\n"
+            "const failEvents = [\n"
+            "  { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '出方案' }] } },\n"
+            f"  {{ type: 'tool/call', data: {{ callId: 'c1', name: 'bash', arguments: JSON.stringify({{ command: {json.dumps(cmd)} }}) }} }},\n"
+            "  { type: 'tool/result', data: { message: { toolCallId: 'c1', isError: true, content: [{ type: 'text', text: 'failed' }] } } },\n"
+            "  { type: 'assistant/message', data: { content: '失败了。' } },\n"
+            "];\n"
+            "await listeners['agent/turn-stopping']({ agent: makeAgent('dsh-f', failEvents), turn: 1 });\n"
+            "const countAfterFail = steered.length;\n"
+            "const okEvents = [\n"
+            "  { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '出方案' }] } },\n"
+            f"  {{ type: 'tool/call', data: {{ callId: 'c2', name: 'bash', arguments: JSON.stringify({{ command: {json.dumps(cmd)} }}) }} }},\n"
+            f"  {{ type: 'tool/result', data: {{ message: {{ toolCallId: 'c2', isError: false, content: [{{ type: 'text', text: {json.dumps(receipt)} }}] }} }} }},\n"
+            "  { type: 'assistant/message', data: { content: '方案已冻结。' } },\n"
+            "];\n"
+            "const uid = Date.now() + '-' + Math.random();\n"
+            "const okAgent = makeAgent('dsh-ok-' + uid, okEvents);\n"
+            "await listeners['agent/turn-stopping']({ agent: okAgent, turn: 1 });\n"
+            "okEvents.push({ type: 'user/message', data: { source: { kind: 'plugin', plugin: 'docs-harness-stop-hook' }, content: [{ type: 'text', text: steered[0]?.content?.[0]?.text || '' }] } });\n"
+            "await listeners['agent/turn-stopping']({ agent: okAgent, turn: 1 });\n"
+            f"const deliver = {json.dumps(f'orca orchestration send --type worker_done --report-path {pmd.as_posix()} --body ok --outcome succeeded')};\n"
+            "const pre = await listeners['tools/pre-execute']({ name: 'bash', arguments: { command: deliver }, agent: okAgent, log: { turn: 1 } }, async () => ({ kind: 'allow' }));\n"
+            "console.log(JSON.stringify({ countAfterFail, totalSteered: steered.length, pre }));\n"
+        )
+        proc = subprocess.run(
+            [node, "--input-type=module", "-e", js],
+            cwd=str(ROOT),
+            env={
+                **os.environ,
+                "DOCS_HARNESS_PLAN_ATTESTATION_FILE": str(self.attest),
+                "DOCS_HARNESS_HOOK_LOG": "off",
+                "TEMP": str(self.tmp_dir),
+                "TMP": str(self.tmp_dir),
+                "TMPDIR": str(self.tmp_dir),
+            },
+            text=True, encoding="utf-8", capture_output=True, check=True,
+        )
+        out = json.loads(proc.stdout.strip())
+        self.assertEqual(out["countAfterFail"], 0)
+        self.assertEqual(out["totalSteered"], 1)
+        self.assertEqual(out["pre"]["kind"], "allow")
 
 
 if __name__ == "__main__":
