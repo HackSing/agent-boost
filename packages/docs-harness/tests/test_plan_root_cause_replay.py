@@ -68,6 +68,11 @@ class StopHookReplayAndDiagnosticsTest(unittest.TestCase):
         for result, expected in [(compact, paths), (silent, paths[:1])]:
             state = _extract_turn_summary([result])[1]
             self.assertEqual(set(map(Path, state["written_plan_paths"])), set(expected))
+        ps_cmd = "$py = 'C:\\Users\\freed\\Python310\\python.exe'; & $py scripts\\harness.py plan create --target . --output \"docs/plans/$s.json\" --json"
+        ps_event = event(ps_cmd, receipt)
+        ps_state = _extract_turn_summary([call, ps_event, reply])[1]
+        self.assertEqual(set(map(Path, ps_state["written_plan_paths"])), set(paths))
+        self.assertFalse(_extract_turn_summary([event(ps_cmd, receipt, code=1)])[1]["created_plan"])
         for action, status in [("create", "frozen"), ("amend", "amended")]:
             entries = [call, event(cmd.replace("create", action), dict(receipt, status=status)), reply]
             state = _extract_turn_summary(entries)[1]

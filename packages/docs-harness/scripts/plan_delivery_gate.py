@@ -7,7 +7,6 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import tempfile
 import time
 from pathlib import Path
@@ -38,17 +37,31 @@ _INLINE_PLAN_PATH_RE = re.compile(
     re.I,
 )
 _PATCH_FILE_RE = re.compile(r"(?m)^(?:\*\*\*\s+(?:Add|Update|Delete)\s+File:\s+|\*\*\*\s+Move\s+to:\s+|\+\+\+\s+(?:b/)?)(.+?)\s*$")
-_HARNESS_PLAN_WRITE_RE = re.compile(r"harness\.py\s+plan\s+(?:create|amend)\b", re.I)
-_SHELL_REDIRECT_RE = re.compile(
-    r"""(?:>>?|\btee(?:\s+-a)?|\bcp\s+\S+|\bmv\s+\S+|\bsed\s+-i[^\s]*|\bperl\s+-[^\s]*i[^\s]*)\s+["']?([^\s"'|;&]+)["']?"""
+_HARNESS_PLAN_WRITE_RE = re.compile(r"""harness\.py["']?\s+plan\s+(?:create|amend)\b""", re.I)
+_HARNESS_VAR_PLAN_WRITE_RE = re.compile(r"""\$(?:\{[^}\s]+\}|[A-Za-z_]\w*)\s+plan\s+(?:create|amend)\b""", re.I)
+_PYTHON_BIN_RE = re.compile(r"^(?:python[\d.]*|py)(?:\.exe)?$", re.I)
+_PYTHON_VALUE_FLAGS = frozenset({"-X", "-W", "--check-hash-based-pycs"})
+_PS_VAR_RE = re.compile(
+    r"^\$(?:\{((?:(?:env|script|local|global|private):)?[A-Za-z_]\w*)\}|((?:(?:env|script|local|global|private):)?[A-Za-z_]\w*))$", re.I,
 )
+_PS_GET_CMD_RE = re.compile(
+    r"^\$?\(\s*Get-Command\s+(?:-Name\s+)?(python[\d.]*|py)(?:\.exe)?(?:\s+[^)]*)?\)\.(?:Source|Path|Definition)$", re.I,
+)
+_SHELL_TOK_RE = re.compile(
+    r"""@'[ \t]*\n(?:[\s\S]*?\n)?'@|@"[ \t]*\n(?:[\s\S]*?\n)?"@|(?:^|(?<=[\s;&|]))#[^\n]*|&&|\|\||[;|\n]|(?:\\|`)[ \t]*\n|<<<|<<-?|(?:&|[0-9*])?>>?&[0-9-]+|(?:&|[0-9*])?>>?\|?|"(?:\\["\\]|`["`$]|[^"\\`]|\\(?![\\"])|`(?![`"$]))*"|'[^']*'|[ \t\r]+|(?:\\['"]|`['";|&`]|[^\s;&|"'`\\<>]|\\(?!['"]))+|[\\`"'><]""",
+    re.M,
+)
+_FD_REDIRECT_RE = re.compile(r"^(?:&|[0-9*])?>>?&[0-9-]+$")
+_FILE_REDIRECT_RE = re.compile(r"^(?:&|[0-9*])?>>?\|?$")
+_DQ_UNESCAPE_RE = re.compile(r'`(["`$])|(?<!^)\\(["\\])')
+_SCRIPT_WRITER_BIN_RE = re.compile(r"^(?:python[\d.]*|py|node|perl|ruby)(?:\.exe)?$", re.I)
+_PS_CONTENT_VALUE_FLAGS = frozenset({"-encoding", "-value", "-delimiter", "-stream", "-width", "-newline", "-itemtype"})
 _SCRIPT_WRITE_HINT_RE = re.compile(
-    r"""(?:\bwrite_text\s*\(|\bwrite_bytes\s*\(|\bwritelines\s*\(|\bwriteFile(?:Sync)?\s*\(|\bcreateWriteStream\s*\(|\bfs\.write|\bshutil\.copy|\bos\.replace|\bopen\s*\([^)]*['"][wax+r]*[wax+]['"]|\bmode\s*=\s*['"][wax+]|>>?|\btee\b|\bcat\s+<<)""",
+    r"""(?:\bwrite_text\s*\(|\bwrite_bytes\s*\(|\bwritelines\s*\(|\bwriteFile(?:Sync)?\s*\(|\bcreateWriteStream\s*\(|\bfs\.write|\bshutil\.copy|\bos\.replace|\bopen\s*\([^)]*['"][wax+r]*[wax+]['"]|\bmode\s*=\s*['"][wax+])""",
     re.I,
 )
-_ORCA_BIN_RE = re.compile(r"^(?:.*/|\\)?orca(?:-(?:dev|ide|cli))?(?:\.exe|\.cmd)?$", re.I)
-_SHELL_WRAPPER_RE = re.compile(r"^(?:.*/|\\)?(?:ba|z|da|a)?sh(?:\.exe)?$", re.I)
-_SHELL_SEG_SPLIT_RE = re.compile(r"\s*(?:&&|\|\||;|\n)\s*")
+_ORCA_BIN_RE = re.compile(r"^orca(?:-(?:dev|ide|cli))?(?:\.exe|\.cmd)?$", re.I)
+_SHELL_WRAPPER_RE = re.compile(r"^(?:(?:ba|z|da|a)?sh|pwsh|powershell)(?:\.exe)?$", re.I)
 _ORCA_DISPATCH_CMD_RE = re.compile(
     r"\borca(?:-(?:dev|ide|cli))?\s+(?:orchestration\s+(?:worker-start|send\b(?=.*--to\b))|worktree\s+create\b|bot\s+work\b)", re.I,
 )
@@ -89,7 +102,7 @@ def _norm(path_str: str) -> str:
 
 def is_plan_artifact_path(path_str: str) -> bool:
     norm = _norm(path_str)
-    if not norm or norm.rsplit("/", 1)[-1].lower() in EXCLUDED_PLAN_BASENAMES:
+    if not norm or norm.rsplit("/", 1)[-1].lower() in EXCLUDED_PLAN_BASENAMES or _NON_CODE_DRAFT_RE.search(norm):
         return False
     m = _PLAN_SUFFIX_RE.search(norm)
     if not m or _EXCLUDED_PLAN_PREFIX_RE.search(norm[: m.start()] + "/"):
@@ -128,60 +141,376 @@ def extract_patch_paths(patch_text: str) -> list[str]:
     return paths
 
 
+def _basename(path_str: str) -> str:
+    return path_str.replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def _has_harness_plan_write(cmd: str) -> bool:
+    return bool(
+        _HARNESS_PLAN_WRITE_RE.search(cmd)
+        or ("harness.py" in cmd.lower() and _HARNESS_VAR_PLAN_WRITE_RE.search(cmd))
+    )
+
+
+def _ps_var_key(token: str) -> str | None:
+    match = _PS_VAR_RE.match(token)
+    return "$" + (match.group(1) or match.group(2)).lower() if match else None
+
+
+def _extract_inline_script(tokens: list[str], heredocs: list[str]) -> str:
+    base = _basename(tokens[0]).lower()
+    if not _SCRIPT_WRITER_BIN_RE.fullmatch(base):
+        return ""
+    is_py = bool(_PYTHON_BIN_RE.fullmatch(base))
+    parts: list[str] = []
+    i, saw_script_file = 1, False
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--":
+            saw_script_file = saw_script_file or (i + 1 < len(tokens) and tokens[i + 1] != "-")
+            break
+        if is_py and tok in ("-c", "-m"):
+            if tok == "-c" and i + 1 < len(tokens):
+                parts.append(tokens[i + 1])
+            return "\n".join(parts)
+        if not is_py and tok in ("-e", "-E", "-p", "--eval", "--print") and i + 1 < len(tokens):
+            parts.append(tokens[i + 1])
+            i += 2
+            continue
+        if not is_py and tok.startswith(("--eval=", "--print=")):
+            parts.append(tok.split("=", 1)[1])
+            i += 1
+            continue
+        if tok == "-":
+            break
+        if tok.startswith("-"):
+            i += 2 if tok in _PYTHON_VALUE_FLAGS else 1
+            continue
+        saw_script_file = True
+        break
+    if heredocs and not saw_script_file:
+        parts.extend(heredocs)
+    return "\n".join(parts)
+
+
+def _segment_command_writes(tokens: list[str]) -> list[str]:
+    if len(tokens) < 2:
+        return []
+    base = _basename(tokens[0]).lower()
+    base = base[:-4] if base.endswith(".exe") else base
+    args, targets = tokens[1:], []
+    if base == "tee":
+        after_dd = False
+        for tok in args:
+            if not after_dd and tok == "--":
+                after_dd = True
+            elif after_dd or (tok != "-" and not tok.startswith("-")):
+                targets.append(tok)
+    elif base in ("cp", "mv"):
+        target_dir = _flag_value(args, "-t", "--target-directory")
+        if target_dir:
+            targets.append(target_dir)
+        else:
+            pos, after_dd, skip = [], False, False
+            for tok in args:
+                if skip:
+                    skip = False
+                elif not after_dd and tok == "--":
+                    after_dd = True
+                elif not after_dd and tok in ("-t", "--target-directory", "-S", "--suffix"):
+                    skip = True
+                elif not after_dd and tok.startswith("-") and tok != "-":
+                    continue
+                else:
+                    pos.append(tok)
+            if len(pos) >= 2:
+                targets.append(pos[-1])
+    elif base == "sed":
+        flags = args[:args.index("--")] if "--" in args else args
+        if any(t.startswith(("-i", "--in-place")) for t in flags):
+            skip, after_dd = False, False
+            for tok in args:
+                if skip:
+                    skip = False
+                elif not after_dd and tok == "--":
+                    after_dd = True
+                elif not after_dd and tok in ("-e", "-f", "--expression", "--file"):
+                    skip = True
+                elif after_dd or not tok.startswith("-"):
+                    targets.append(tok)
+    elif base == "perl":
+        has_i, skip, after_dd = False, False, False
+        for tok in args:
+            if skip:
+                skip = False
+            elif not after_dd and tok == "--":
+                after_dd = True
+            elif not after_dd and tok in ("-e", "-E", "-I", "-M", "-m"):
+                skip = True
+            elif not after_dd and tok.startswith("-") and tok != "-":
+                if tok.startswith("-i") or (not tok.startswith("--") and "i" in tok[1:]):
+                    has_i = True
+            else:
+                targets.append(tok)
+        if not has_i:
+            targets.clear()
+    elif base in ("set-content", "add-content", "out-file"):
+        explicit, skip = "", False
+        for idx, tok in enumerate(args):
+            low = tok.lower()
+            if low in ("-path", "-literalpath", "-filepath") and idx + 1 < len(args):
+                explicit = args[idx + 1]
+                break
+            if low.startswith(("-path:", "-literalpath:", "-filepath:", "-path=", "-literalpath=", "-filepath=")):
+                explicit = re.split(r"[:=]", tok, maxsplit=1)[1]
+                break
+        if explicit:
+            targets.append(explicit)
+        else:
+            for tok in args:
+                if skip:
+                    skip = False
+                elif tok.lower() in _PS_CONTENT_VALUE_FLAGS:
+                    skip = True
+                elif not tok.startswith("-"):
+                    targets.append(tok)
+                    break
+    return [n for t in targets if is_plan_artifact_path(n := _norm(t))]
+
+
+def _harness_plan_call(tokens: list[str]) -> list[str] | None:
+    if not tokens:
+        return None
+    if _PYTHON_BIN_RE.fullmatch(_basename(tokens[0])):
+        tokens = tokens[1:]
+        while tokens and tokens[0].startswith("-"):
+            if tokens[0] in ("-c", "-m"):
+                return None
+            tokens = tokens[2:] if tokens[0] in _PYTHON_VALUE_FLAGS else tokens[1:]
+    if len(tokens) >= 3 and _basename(tokens[0]).lower() == "harness.py" and tokens[1:3] in (["plan", "create"], ["plan", "amend"]):
+        return tokens
+    return None
+
+
 def extract_shell_plan_writes(cmd: str) -> tuple[bool, list[str], list[str]]:
     if not cmd or not isinstance(cmd, str):
         return (False, [], [])
-    written, read_only = [], []
-    if _HARNESS_PLAN_WRITE_RE.search(cmd):
-        calls = plan_invocations(cmd)
-        # Inputs and redirects around a preflight aren't written plans.
-        return bool(calls), _named_plan_paths(calls), []
-    is_write = False
-    for m in _SHELL_REDIRECT_RE.finditer(cmd):
-        cand = _norm(m.group(1))
-        if is_plan_artifact_path(cand) and cand not in written:
-            written.append(cand)
-            is_write = True
-    mentioned = extract_plan_paths_from_text(cmd)
-    if mentioned:
-        if is_write or _SCRIPT_WRITE_HINT_RE.search(cmd):
-            is_write = True
-            written.extend(p for p in mentioned if p not in written)
+    has_harness = _has_harness_plan_write(cmd)
+    has_plan_call, written, read_only = False, [], []
+    for tokens, redirects, heredocs in _split_shell_records(cmd):
+        call = _harness_plan_call(tokens) if has_harness else None
+        if call is not None:
+            if not {"--dry-run", "--help", "-h"}.intersection(call):
+                has_plan_call = True
+                for path in _named_plan_paths([call]):
+                    if path not in written:
+                        written.append(path)
+            continue
+        for target in redirects:
+            cand = _norm(target)
+            if is_plan_artifact_path(cand) and cand not in written:
+                written.append(cand)
+        if not tokens:
+            continue
+        for path in _segment_command_writes(tokens):
+            if path not in written:
+                written.append(path)
+        code = _extract_inline_script(tokens, heredocs)
+        if code and _SCRIPT_WRITE_HINT_RE.search(code):
+            for path in extract_plan_paths_from_text(code):
+                if path not in written:
+                    written.append(path)
+        if not has_harness:
+            for tok in tokens:
+                for path in extract_plan_paths_from_text(tok):
+                    if path not in written and path not in read_only:
+                        read_only.append(path)
+    if written or has_plan_call:
+        return (True, written, [])
+    return (False, [], read_only)
+
+
+def _decode_shell_token(raw: str) -> tuple[str, bool]:
+    if raw.startswith("@'") and raw.endswith("'@"):
+        return (raw[raw.index("\n") + 1:-2], True)
+    if raw.startswith('@"') and raw.endswith('"@'):
+        return (raw[raw.index("\n") + 1:-2], True)
+    if raw[0] == "'" and len(raw) >= 2 and raw[-1] == "'":
+        return (raw[1:-1], True)
+    if raw[0] == '"' and len(raw) >= 2 and raw[-1] == '"':
+        # Keep single backslashes ("C:\Users\foo") and leading UNC "\\host".
+        return (_DQ_UNESCAPE_RE.sub(lambda m: m.group(1) or m.group(2), raw[1:-1]), True)
+    return (re.sub(r"""\\(['"])|`(['";|&`])""", lambda m: m.group(1) or m.group(2), raw), False)
+
+
+def _consume_heredocs(text: str, pos: int, pending: list[tuple[list[str], str, bool]]) -> int:
+    for target, delim, strip_tabs in pending:
+        body: list[str] = []
+        while pos < len(text):
+            nl = text.find("\n", pos)
+            end = len(text) if nl == -1 else nl
+            line = text[pos:end]
+            pos = len(text) if nl == -1 else nl + 1
+            if (line.lstrip("\t") if strip_tabs else line) == delim:
+                break
+            body.append(line)
+        target.append("\n".join(body))
+    pending.clear()
+    return pos
+
+
+def _scan_shell_records(cmd: str) -> list[tuple[list[str], list[str], list[str]]]:
+    text = (cmd or "").replace("\r\n", "\n")
+    records: list[tuple[list[str], list[str], list[str]]] = []
+    tokens, redirects, heredocs, buf = [], [], [], []
+    pending_heredocs: list[tuple[list[str], str, bool]] = []
+    mode, strip_tabs, pos = "", False, 0
+
+    def flush_buf() -> None:
+        nonlocal mode
+        if not buf:
+            return
+        val = "".join(buf)
+        buf.clear()
+        if mode == "redirect":
+            redirects.append(val)
+        elif mode == "heredoc":
+            delim = val[1:] if val.startswith("\\") else val
+            if delim and not delim.isdigit():
+                pending_heredocs.append((heredocs, delim, strip_tabs))
         else:
-            read_only.extend(p for p in mentioned if p not in written and p not in read_only)
-    return (is_write, written, read_only)
+            tokens.append(val)
+        mode = ""
+
+    def flush_seg() -> None:
+        nonlocal tokens, redirects, heredocs, mode
+        flush_buf()
+        mode = ""
+        if tokens or redirects or heredocs:
+            records.append((tokens, redirects, heredocs))
+            tokens, redirects, heredocs = [], [], []
+
+    while pos < len(text):
+        match = _SHELL_TOK_RE.match(text, pos)
+        if match is None:
+            pos += 1
+            continue
+        raw, pos = match.group(0), match.end()
+        if raw.startswith("#") and not buf:
+            continue
+        if raw in ("&&", "||", ";", "|", "\n"):
+            flush_seg()
+            if raw == "\n" and pending_heredocs:
+                pos = _consume_heredocs(text, pos, pending_heredocs)
+            continue
+        if raw[0] in (" ", "\t", "\r") or raw.endswith("\n") and not (raw.startswith(("@'", '@"'))):
+            flush_buf()
+            continue
+        if raw == "<<<":
+            flush_buf()
+            mode = ""
+            continue
+        if raw in ("<<", "<<-"):
+            flush_buf()
+            mode, strip_tabs = "heredoc", raw.endswith("-")
+            continue
+        if _FD_REDIRECT_RE.fullmatch(raw) or _FILE_REDIRECT_RE.fullmatch(raw):
+            if buf and (raw[0].isdigit() or raw[0] == "*"):
+                buf.append(raw[0])
+                raw = raw[1:]
+            flush_buf()
+            if _FILE_REDIRECT_RE.fullmatch(raw):
+                mode = "redirect"
+            continue
+        decoded, _ = _decode_shell_token(raw)
+        buf.append(decoded)
+    flush_seg()
+    return records
 
 
-def _split_shell_segments(cmd: str) -> list[list[str]]:
-    segments, queue = [], [cmd or ""]
+def _scan_shell_segments(cmd: str) -> list[list[str]]:
+    return [tokens for tokens, _, _ in _scan_shell_records(cmd) if tokens]
+
+
+def _consume_ps_assignment(tokens: list[str], ps_vars: dict[str, str]) -> bool:
+    head = tokens[0]
+    if "=" in head:
+        left, right = head.split("=", 1)
+        key = None if right.startswith("=") else _ps_var_key(left)
+        rhs = ([right] if right else []) + tokens[1:]
+    elif len(tokens) >= 2 and tokens[1].startswith("=") and not tokens[1].startswith("=="):
+        key = _ps_var_key(head)
+        rhs = ([tokens[1][1:]] if tokens[1][1:] else []) + tokens[2:]
+    else:
+        return False
+    if key is None:
+        return False
+    if len(rhs) == 1:
+        val_key = _ps_var_key(rhs[0])
+        ps_vars[key] = ps_vars.get(val_key, rhs[0]) if val_key else rhs[0]
+    elif (match := _PS_GET_CMD_RE.fullmatch(" ".join(rhs))):
+        ps_vars[key] = match.group(1)
+    else:
+        ps_vars.pop(key, None)
+    return True
+
+
+def _strip_shell_prefixes(tokens: list[str]) -> list[str]:
+    i = 0
+    while i < len(tokens) and "=" in tokens[i] and not tokens[i].startswith("-") and tokens[i].split("=", 1)[0].isidentifier():
+        i += 1
+    if i < len(tokens) and tokens[i] == "env":
+        i += 1
+        while i < len(tokens) and (tokens[i].startswith("-") or "=" in tokens[i]):
+            i += 1
+    tokens = tokens[i:]
+    if not tokens:
+        return []
+    if tokens[0] == "&":
+        return tokens[1:]
+    return [tokens[0][1:], *tokens[1:]] if tokens[0].startswith("&") and len(tokens[0]) > 1 else tokens
+
+
+def _unwrap_shell_command(tokens: list[str]) -> str | None:
+    base = _basename(tokens[0])
+    if len(tokens) < 3 or not _SHELL_WRAPPER_RE.fullmatch(base):
+        return None
+    is_ps = base.lower().startswith(("pwsh", "powershell"))
+    for j in range(1, len(tokens) - 1):
+        flag = tokens[j].lower()
+        if (flag in ("-c", "-command")) if is_ps else (tokens[j].startswith("-") and not tokens[j].startswith("--") and "c" in tokens[j][1:]):
+            return tokens[j + 1]
+    return None
+
+
+def _split_shell_records(cmd: str) -> list[tuple[list[str], list[str], list[str]]]:
+    records, queue = [], [cmd or ""]
     for _ in range(4):
         if not queue:
             break
-        for raw_seg in _SHELL_SEG_SPLIT_RE.split(queue.pop(0)):
-            seg = raw_seg.strip()
-            if not seg:
+        ps_vars: dict[str, str] = {}
+        for tokens, redirects, heredocs in _scan_shell_records(queue.pop(0)):
+            if tokens and _consume_ps_assignment(tokens, ps_vars):
+                if redirects or heredocs:
+                    records.append(([], redirects, heredocs))
                 continue
-            try:
-                tokens = shlex.split(seg)
-            except ValueError:
-                tokens = seg.split()
-            i = 0
-            while i < len(tokens) and "=" in tokens[i] and not tokens[i].startswith("-") and tokens[i].split("=", 1)[0].isidentifier():
-                i += 1
-            if i < len(tokens) and tokens[i] == "env":
-                i += 1
-                while i < len(tokens) and (tokens[i].startswith("-") or "=" in tokens[i]):
-                    i += 1
-            tokens = tokens[i:]
-            if not tokens:
+            tokens = _strip_shell_prefixes(tokens) if tokens else []
+            if ps_vars:
+                tokens = [ps_vars.get(k, t) if (k := _ps_var_key(t)) else t for t in tokens]
+                redirects = [ps_vars.get(k, r) if (k := _ps_var_key(r)) else r for r in redirects]
+            if not tokens and not redirects and not heredocs:
                 continue
-            if len(tokens) >= 3 and _SHELL_WRAPPER_RE.match(tokens[0]):
-                for j in range(1, len(tokens) - 1):
-                    if tokens[j].startswith("-") and "c" in tokens[j][1:]:
-                        queue.append(tokens[j + 1])
-                        break
-            segments.append(tokens)
-    return segments
+            if tokens and (inner := _unwrap_shell_command(tokens)) is not None:
+                queue.append(inner)
+                if redirects or heredocs:
+                    records.append(([], redirects, heredocs))
+                continue
+            records.append((tokens, redirects, heredocs))
+    return records
+
+
+def _split_shell_segments(cmd: str) -> list[list[str]]:
+    return [tokens for tokens, _, _ in _split_shell_records(cmd) if tokens]
 
 
 def _flag_value(tokens: list[str], *flags: str) -> str:
@@ -196,25 +525,21 @@ def _flag_value(tokens: list[str], *flags: str) -> str:
 
 def plan_invocations(cmd: str) -> list[list[str]]:
     """Recognize executable Harness writes, excluding help, dry runs and mentions."""
-    if not _HARNESS_PLAN_WRITE_RE.search(cmd):
+    if not _has_harness_plan_write(cmd):
         return []
     calls = []
     for tokens in _split_shell_segments(cmd):
-        if re.fullmatch(r"(?:python[\d.]*|py)(?:\.exe)?", Path(tokens[0]).name, re.I):
-            tokens = tokens[1:]
-            while tokens and tokens[0].startswith("-"):
-                tokens = tokens[2:] if tokens[0] == "-X" else tokens[1:]
-        if len(tokens) >= 3 and Path(tokens[0]).name == "harness.py" and tokens[1:3] in (["plan", "create"], ["plan", "amend"]):
-            if not {"--dry-run", "--help", "-h"}.intersection(tokens):
-                calls.append(tokens)
+        call = _harness_plan_call(tokens)
+        if call is not None and not {"--dry-run", "--help", "-h"}.intersection(call):
+            calls.append(call)
     return calls
 
 
 def _named_plan_paths(calls: list[list[str]], cwd: str = "") -> list[str]:
     paths = []
     for call in calls:
-        path = _flag_value(call, "--output" if call[2] == "create" else "--plan")
-        target = _flag_value(call, "--target") or "."
+        path = _norm(_flag_value(call, "--output" if call[2] == "create" else "--plan"))
+        target = _norm(_flag_value(call, "--target") or ".")
         if is_plan_artifact_path(path) and not _is_unc_path(path) and not _is_unc_path(target) and "$" not in path:
             paths.append(str(Path(cwd) / target / path) if cwd else path)
     return paths
@@ -263,7 +588,7 @@ def completed_plan_paths(invocations: list[list[str]], cwd: str, output: str) ->
 
 def _delivery_segment_tokens(cmd: str) -> list[str] | None:
     for tokens in _split_shell_segments(cmd):
-        if len(tokens) < 4 or not _ORCA_BIN_RE.match(tokens[0]) or tokens[1:3] != ["orchestration", "send"]:
+        if len(tokens) < 4 or not _ORCA_BIN_RE.fullmatch(_basename(tokens[0])) or tokens[1:3] != ["orchestration", "send"]:
             continue
         rest = tokens[3:]
         if any(t in ("--help", "-h", "--dry-run") for t in rest):

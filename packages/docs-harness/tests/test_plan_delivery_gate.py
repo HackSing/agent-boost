@@ -95,6 +95,9 @@ class PlanDeliveryGateTest(unittest.TestCase):
             "docs/reports/2026-plan.md",
             ".docs-harness/reports/2026-plan.md",
             "tests/fixtures/docs/plans/sample.md",
+            ".docs-harness/inputs/plans/draft.json",
+            ".docs-harness/reports/plans/summary.md",
+            ".docs-harness/tasks/plans/task.md",
             "brain/conv-1/ui_mockup_plan.md",
         ):
             self.assertFalse(is_plan_artifact_path(negative), negative)
@@ -120,6 +123,48 @@ class PlanDeliveryGateTest(unittest.TestCase):
         self.assertEqual(p3, [])
         self.assertEqual(r3, ["docs/plans/sync-fix.md"])
 
+        # Real shell/script writers must still trigger.
+        for write_cmd, expected in (
+            ("echo '# v2' > docs/plans/redir.md", ["docs/plans/redir.md"]),
+            ("echo '# v2' >> 'docs/plans/append.md'", ["docs/plans/append.md"]),
+            ("echo '# v2'>docs/plans/nospace.md", ["docs/plans/nospace.md"]),
+            ("cat docs/plans/src.md | tee -a docs/plans/dst.md", ["docs/plans/dst.md"]),
+            ("cp -f /tmp/draft.md docs/plans/copied.md", ["docs/plans/copied.md"]),
+            ("mv /tmp/draft.md docs/plans/moved.md", ["docs/plans/moved.md"]),
+            ("sed -i 's/a/b/' docs/plans/sed.md", ["docs/plans/sed.md"]),
+            ("perl -pi -e 's/a/b/' docs/plans/perl.md", ["docs/plans/perl.md"]),
+            ("node -e \"require('fs').writeFileSync('docs/plans/node.md', '# hi')\"", ["docs/plans/node.md"]),
+            ("python3 - <<'EOF'\nfrom pathlib import Path\nPath('docs/plans/heredoc-py.md').write_text('# hi')\nEOF", ["docs/plans/heredoc-py.md"]),
+            ("python scripts/harness.py plan create --dry-run; echo x > docs/plans/after-dry.md", ["docs/plans/after-dry.md"]),
+            ("git show HEAD:docs/plans/old.md > docs/plans/new.md", ["docs/plans/new.md"]),
+        ):
+            with self.subTest(write_cmd=write_cmd):
+                w, p, _ = extract_shell_plan_writes(write_cmd)
+                self.assertTrue(w)
+                self.assertEqual(p, expected)
+
+        # Bare '>' in quotes/comments/arrows/fd redirects/heredocs and git operations must not trigger.
+        for safe_cmd in (
+            "git add -- 'docs/plans/old.json' 'docs/plans/old.md'",
+            "git commit -m 'chore: flow a -> docs/plans/old.md' -- docs/plans/old.md",
+            "git diff -- docs/plans/old.md | grep '<!-- end -->'",
+            "git show HEAD:docs/plans/old.md 2>&1",
+            "git show HEAD:docs/plans/old.md > /tmp/old.md",
+            "cat docs/plans/old.md # comment > docs/plans/other.md",
+            "cat <<'EOF' > /tmp/patch.txt\n<!-- docs-harness:plans-index:end -->\ndocs/plans/old.md\nEOF",
+            "echo \"docs/plans/old.md\" > /tmp/out.txt",
+            "cp docs/plans/old.md /tmp/backup.md",
+            "echo \"write_text('docs/plans/old.md')\"",
+            "python3 -c \"if 2 > 1: print('docs/plans/old.md -> ok')\"",
+            "git add docs/plans/old.md; python3 -c \"open('/tmp/out.txt', 'w').write('ok')\"",
+            "python3 scripts/read.py <<'EOF'\nPath('docs/plans/old.md').write_text('data')\nEOF",
+            "cat <<'EOF' > /tmp/note.txt\ndon't forget docs/plans/old.md\nEOF\necho \"a -> docs/plans/old.md\"",
+        ):
+            with self.subTest(safe_cmd=safe_cmd):
+                w, p, _ = extract_shell_plan_writes(safe_cmd)
+                self.assertFalse(w)
+                self.assertEqual(p, [])
+
         patch = "*** Begin Patch\n*** Add File: docs/plans/patch-plan.md\n+# Plan\n*** End Patch\n"
         self.assertEqual(extract_patch_paths(patch), ["docs/plans/patch-plan.md"])
 
@@ -129,6 +174,12 @@ class PlanDeliveryGateTest(unittest.TestCase):
         ))
         self.assertTrue(is_worker_delivery_command(
             "sh -c \"orca-dev orchestration send --type=worker_done --report-path docs/plans/a.md --body 'done'\""
+        ))
+        self.assertTrue(is_worker_delivery_command(
+            "pwsh -NoProfile -Command \"& 'C:\\Tools\\orca.exe' orchestration send --type worker_done --body 'a; b' --outcome succeeded\""
+        ))
+        self.assertTrue(is_worker_delivery_command(
+            "$orca = 'C:\\Tools\\orca.exe'; & $orca orchestration send --type worker_done --body 'done' --outcome succeeded"
         ))
         self.assertFalse(is_worker_delivery_command(
             "orca orchestration send --from orca_session_id:w1 --type worker_done --outcome failed --body 'blocked'"
