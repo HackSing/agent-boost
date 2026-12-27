@@ -41,8 +41,23 @@ class RuntimeInitAndMobileUiTest(HarnessTestBase):
         self.assertEqual(created["style_profile"], "mobile_adaptive")
         self.assertEqual(created["design_brief_ref"], ".docs-harness/inputs/demo-ui-frontend-design-brief.md")
         self.assertEqual(created["visual_review_prompt_ref"], ".docs-harness/inputs/demo-ui-visual-director-prompt.md")
+        self.assertEqual(created["prototype_review_prompt_ref"], ".docs-harness/inputs/demo-ui-prototype-review-prompt.md")
         self.assertTrue((self.project / "docs/runtime-verification/demo-ui/evidence").is_dir())
         self.assertTrue((self.project / created["design_brief_ref"]).is_file())
+        brief_text = (self.project / created["design_brief_ref"]).read_text(encoding="utf-8")
+        self.assertIn("demo-ui-prototype-review-prompt.md", brief_text)
+        self.assertIn("严禁未审先交粗糙初稿给用户", brief_text)
+        proto_prompt_file = self.project / created["prototype_review_prompt_ref"]
+        self.assertTrue(proto_prompt_file.is_file())
+        proto_prompt_text = proto_prompt_file.read_text(encoding="utf-8")
+        for needle in (
+            ".docs-harness/views/demo-ui-prototype.html",
+            ".docs-harness/views/demo-ui-prototype-shots/viewport-1.png",
+            ".docs-harness/views/demo-ui-prototype-shots/viewport-2.png",
+            "严禁未审先交粗糙初稿给用户",
+            "原型交付红线",
+        ):
+            self.assertIn(needle, proto_prompt_text)
         prompt_file = self.project / created["visual_review_prompt_ref"]
         self.assertTrue(prompt_file.is_file())
         prompt_text = prompt_file.read_text(encoding="utf-8")
@@ -223,6 +238,7 @@ class RuntimeInitAndMobileUiTest(HarnessTestBase):
         self.assertEqual(created["design_brief_ref"], ".docs-harness/inputs/demo-minor-frontend-design-brief.md")
         self.assertTrue((self.project / created["design_brief_ref"]).is_file())
         self.assertNotIn("visual_review_prompt_ref", created)
+        self.assertNotIn("prototype_review_prompt_ref", created)
         packet = self.read_packet(created["packet_ref"])
         self.assertNotIn("visual_review", packet["ui"])
         self.assertEqual(len(packet["ui"]["viewports"]), 1)

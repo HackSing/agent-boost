@@ -9,7 +9,7 @@
 - 验收以真实功能为中心：跑聚焦测试、接口、页面、构建或干净安装；有运行态行为时 agent 必须在本地/模拟器走查功能、视觉与交互（可用 mock）并优化到友好，不推给用户。非运行态交付物按接收方用法验证：方案沿执行路径推演首卡点与代价；核对换独立路径重算；文档以零基础视角通读并写明结论。仅硬件、权限等无法本地运行的层交用户最短确认。
 - 运行态质量门：产生运行态行为时先 `runtime init` 建骨架再补真实证据，收尾跑 `python3 scripts/harness.py runtime check --target . --packet <path> --json`（复杂/UI 改版放 `docs/runtime-verification/<任务>/packet.json` 入库；非 UI 小改与 C 级微调放 `.docs-harness/runtime/<任务>/packet.json`，规则见 `runtime --help`）。runtime check 不替代真实走查。
 - 大任务全量实机闭环：跨模块/发版级运行态任务须先用 `acceptance create` 的 `live_e2e` 契约与每条 `pass_criteria`/`fail_criteria` 冻结全量功能范围、预期清单与落地方案，默认停下等用户确认后再进真实测试环境（禁 mock、真调云端模型与数据库）；发现偏差当场修复、重部署并带新 `deploy_ref` 复测至全通，单缺陷超熔断轮次、触及架构/不可逆变更或外部环境故障即停报；收尾由 `runtime check` 对齐 `acceptance_ref` 100% 覆盖并出任务报告（字段见 `acceptance --help`、`runtime --help`）。
-- 前端原型与视觉审查：UI/封面动工前先跑 `runtime init [--style]` 读设计简报（分端风格+Token，生图画芯与排版解耦），大改先出 `-prototype.html` 确认；完工先跑 `runtime inspect` 体检再派轻量档只读「产品视觉总监」纯看图裁决（禁写脚本、≤3 轮复用复审，写 `ui.visual_review`）。
+- 前端原型与视觉审查：UI/封面动工前跑 `runtime init [--style]` 读简报（端风格+Token，画芯与排版解耦），大改先出 `-prototype.html`；原型呈交确认前与完工后均先无头截图跑 `runtime inspect` 派轻量只读「产品视觉总监」纯看图裁决（修 P0/P1、禁写脚本、≤3 轮复用，完工写 `ui.visual_review`）。
 - 验证默认后台：单测、构建、静态检查和接口验证放后台进程执行，输出重定向到日志只读摘要；Web/桌面 UI 用隐藏窗口、离屏渲染或截图接口；模拟器用 headless 启动，断言与截图走 CLI。不得弹出可见窗口、抢焦点、使用全屏/置顶遮罩、闪烁任务栏或播放声音，也不得自动打开资源管理器、图片查看器或文件夹；截图与日志直接写入证据目录。只有真实硬件、系统权限、原生弹窗等确实无法后台的验证才上前台：先用一条消息说明会出现什么窗口、持续多久、为什么必须前台，窗口保持最小且不抢焦点，结束后关闭全部验证窗口并恢复用户原前台窗口；用户正在工作或可合并时延后集中一次完成。收尾写明前台/后台、显示了什么、持续多久；未提前说明的前台验证视为未完成。
 - 高风险动作走原生授权与沙箱，不建第二套 Gate。不可逆动作（删除、清空、覆盖、数据库迁移）执行前必须取得用户明确同意，不得以数据为空、可重建或宿主已放行为理由跳过确认。
 - 一次性输入 JSON 放 `.docs-harness/inputs/`；预计跨多批、跨会话交接或防压缩的任务把进度清单写入 `.docs-harness/tasks/<任务名>.md`（`checklist check --path <清单>` 自检）；有改动的任务用 `report init` 建收尾记录 `.docs-harness/reports/<YYYY-MM-DD>-<任务名>.md` 并用 `report closeout --path <报告> [--packet <包>]` 一键总检（运行态任务另写证据包路径、runtime check 退出码与前台/后台验证说明），回复只给路径。各命令契约、必填字段与示例见 `python3 scripts/harness.py <cmd> --help`。
@@ -110,7 +110,7 @@
 2. 没有 show_widget 时：把图写成 Mermaid 源码文件，运行 `python3 scripts/harness.py view <源码文件> --open`，在浏览器里打开；回复里用一句话说图画的是什么，并给出生成的 HTML 路径。
 3. 要交给别人看的成品（HTML 文件、Artifact）：图优先写声明式源码（如 Mermaid），坐标交给布局引擎算，不手算。必须手写 SVG 时，渲染后截图核对箭头落点和文字是否出框。
 
-交互原型（改造先对齐真 UI，精修走局部补丁禁整写，大原型宜子智能体落盘防爆上下文；多状态切换+双视口，正式编码禁复制内联样式，均留档 `.docs-harness/views/<任务>-prototype.html`）：
+交互原型（改造先对齐真 UI，精修走局部补丁禁整写，大原型宜子智能体落盘防爆上下文；多状态+双视口，呈交前先无头截图过视觉审查，正式编码禁复制内联样式，均留档 `.docs-harness/views/<任务>-prototype.html`）：
 1. 有全幅/侧栏预览面板（如 Artifact/IDE 预览）：优先全幅呈现（可配评审文档），禁挤入窄聊天流，无需另起服务。
 2. 无全幅面板：落盘后给路径与状态摘要供浏览器直开，不私自起常驻服务。
 

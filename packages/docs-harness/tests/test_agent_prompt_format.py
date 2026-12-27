@@ -118,6 +118,7 @@ class FormatLadderTest(unittest.TestCase):
         self.assertIn("改造先对齐真 UI", text)
         self.assertIn("精修走局部补丁禁整写", text)
         self.assertIn("大原型宜子智能体落盘防爆上下文", text)
+        self.assertIn("呈交前先无头截图过视觉审查", text)
         self.assertIn(".docs-harness/views/<任务>-prototype.html", text)
         self.assertIn("无全幅面板", text)
 

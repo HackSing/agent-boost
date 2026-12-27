@@ -80,6 +80,8 @@ class BackgroundVerificationPromptTest(unittest.TestCase):
         for phrase in (
             "前端原型与视觉审查",
             "-prototype.html",
+            "原型呈交确认前与完工后",
+            "无头截图",
             "产品视觉总监",
             "ui.visual_review",
             "公共接口摘要",

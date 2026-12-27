@@ -31,8 +31,10 @@ from runtime_packet import (
     ui_check_groups_for,
 )
 from visual_review import (
+    build_prototype_visual_review_prompt,
     build_visual_director_prompt,
     build_visual_review_skeleton,
+    prototype_review_prompt_relpath,
     visual_director_prompt_relpath,
 )
 
@@ -231,6 +233,52 @@ def build_packet_skeleton(
     return packet
 
 
+def _write_complex_ui_prompts(
+    target: Path,
+    *,
+    task: str,
+    surface: str,
+    style_id: str,
+    token_files: list[str],
+    packet_ref: str,
+    evidence_rel: str,
+    brief_ref: str,
+    prompt_ref: str,
+    proto_prompt_ref: str | None,
+    viewports: list[dict[str, Any]],
+    payload: dict[str, Any],
+) -> None:
+    atomic_write_text(
+        target / prompt_ref,
+        build_visual_director_prompt(
+            task=task, surface=surface, packet_ref=packet_ref,
+            viewports=viewports, style_id=style_id, token_files=token_files,
+        ),
+    )
+    payload["visual_review_prompt_ref"] = prompt_ref
+    if proto_prompt_ref:
+        atomic_write_text(
+            target / proto_prompt_ref,
+            build_prototype_visual_review_prompt(
+                task=task, surface=surface,
+                viewports=viewports, style_id=style_id, token_files=token_files,
+            ),
+        )
+        payload["prototype_review_prompt_ref"] = proto_prompt_ref
+    bleed_opt = " --check-bleed" if is_visual_asset_style(style_id) else ""
+    proto_step = (
+        f"出可点击原型 `.docs-harness/views/{task}-prototype.html` 后，呈交用户前须先无头双视口截图、跑 `runtime inspect` 并按 {proto_prompt_ref} 过「产品视觉总监」预审修清 P0/P1；"
+        if proto_prompt_ref
+        else ""
+    )
+    payload["next_action"] = (
+        f"动工前先阅读 {brief_ref} 锁定 {style_id} 风格与项目设计 Token；{proto_step}"
+        f"完工截齐 {evidence_rel}/ 双图后先运行 runtime inspect{bleed_opt}（0.3 秒像素体检），"
+        f"再将体检摘要贴入 {prompt_ref} 委派轻量快速档只读子智能体执行「产品视觉总监」盲审并原样写入 ui.visual_review，"
+        f"最后用 report init --task {task} --packet {packet_ref} 预填收尾记录并运行 report closeout --path <报告> --packet {packet_ref} --json 一键总检"
+    )
+
+
 def _write_ui_prompts(
     target: Path,
     task: str,
@@ -249,12 +297,18 @@ def _write_ui_prompts(
     brief_path.parent.mkdir(parents=True, exist_ok=True)
     complex_ui = not is_simple_ui(surface, risk)
     prompt_ref = visual_director_prompt_relpath(task) if complex_ui else None
+    proto_prompt_ref = (
+        prototype_review_prompt_relpath(task)
+        if (complex_ui and not is_visual_asset_style(style_id))
+        else None
+    )
     atomic_write_text(
         brief_path,
         build_frontend_design_brief(
             task=task, surface=surface, style_id=style_id,
             token_files=token_files, packet_ref=packet_ref,
-            visual_prompt_ref=prompt_ref, capture_setup=capture_setup,
+            visual_prompt_ref=prompt_ref, proto_prompt_ref=proto_prompt_ref,
+            capture_setup=capture_setup,
         ),
     )
     payload["style_profile"] = style_id
@@ -262,20 +316,11 @@ def _write_ui_prompts(
     payload["detected_capture_setup"] = capture_setup
     payload["design_brief_ref"] = brief_ref
     if complex_ui and prompt_ref:
-        atomic_write_text(
-            target / prompt_ref,
-            build_visual_director_prompt(
-                task=task, surface=surface, packet_ref=packet_ref,
-                viewports=viewports, style_id=style_id, token_files=token_files,
-            ),
-        )
-        payload["visual_review_prompt_ref"] = prompt_ref
-        bleed_opt = " --check-bleed" if is_visual_asset_style(style_id) else ""
-        payload["next_action"] = (
-            f"动工前先阅读 {brief_ref} 锁定 {style_id} 风格与项目设计 Token；"
-            f"完工截齐 {evidence_rel}/ 双图后先运行 runtime inspect{bleed_opt}（0.3 秒像素体检），"
-            f"再将体检摘要贴入 {prompt_ref} 委派轻量快速档只读子智能体执行「产品视觉总监」盲审并原样写入 ui.visual_review，"
-            f"最后用 report init --task {task} --packet {packet_ref} 预填收尾记录并运行 report closeout --path <报告> --packet {packet_ref} --json 一键总检"
+        _write_complex_ui_prompts(
+            target, task=task, surface=surface, style_id=style_id, token_files=token_files,
+            packet_ref=packet_ref, evidence_rel=evidence_rel, brief_ref=brief_ref,
+            prompt_ref=prompt_ref, proto_prompt_ref=proto_prompt_ref,
+            viewports=viewports, payload=payload,
         )
     else:
         payload["next_action"] = (

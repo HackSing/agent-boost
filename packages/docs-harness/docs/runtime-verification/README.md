@@ -19,6 +19,6 @@ python3 scripts/harness.py runtime check --target . \
 
 大任务全量实机闭环（`live_e2e`）：先用 `acceptance create` 冻结 `live_e2e` 契约与逐条 `pass_criteria`/`fail_criteria`（默认停下等用户确认再跑实机），再在证据包填写 `acceptance_ref`、`flows[].criterion_id`、`iterations[].deploy_ref` 与终轮 `rechecked_criteria`；`runtime check` 硬拒 `mock=true`、漏测实机标准与未重部署复测，`acceptance record` 与 `assets-check` 同步联动校验提交态 `packet.json`。
 
-前端前置设计简报、交互原型与产品视觉总监审查：UI/封面/插图任务在动工前先运行 `runtime init [--style]`，读取自动生成的 `.docs-harness/inputs/<task>-frontend-design-brief.md` 锁定分端设计风格、项目既有设计 Token 与视觉素材 AI 生图提示词 6 条铁律（画芯与排版解耦）；较大界面改动先输出 `.docs-harness/views/<task>-prototype.html` 供用户确认；复杂 UI/视觉素材成图后先跑 `runtime inspect` 0.3 秒本地确定性像素体检并将摘要贴入 `.docs-harness/inputs/<task>-visual-director-prompt.md`，委派轻量快速档只读子智能体（禁写像素脚本，二审复用原会话增量复核）实读双图并按同源六维尺子裁决记入 `ui.visual_review`（关联 `acceptance_ref` 的 UI 包必填且终态须 `approved`）。
+前端前置设计简报、交互原型与产品视觉总监审查：UI/封面/插图任务在动工前先运行 `runtime init [--style]`，读取自动生成的 `.docs-harness/inputs/<task>-frontend-design-brief.md` 锁定分端设计风格、项目既有设计 Token 与视觉素材 AI 生图提示词 6 条铁律（画芯与排版解耦）；较大界面改动先输出 `.docs-harness/views/<task>-prototype.html`，**呈交用户确认前须先后台无头双视口截图（`.docs-harness/views/<task>-prototype-shots/`）、跑 `runtime inspect` 并按 `.docs-harness/inputs/<task>-prototype-review-prompt.md` 过「产品视觉总监」预审修清 P0/P1 至 `approved`**，再交用户确认；复杂 UI/视觉素材成图后先跑 `runtime inspect` 0.3 秒本地确定性像素体检并将摘要贴入 `.docs-harness/inputs/<task>-visual-director-prompt.md`，委派轻量快速档只读子智能体（禁写像素脚本，二审复用原会话增量复核）实读双图并按同源六维尺子裁决记入 `ui.visual_review`（关联 `acceptance_ref` 的 UI 包必填且终态须 `approved`）。
 
 证据包只证明结构和观察覆盖成立，不证明截图与实际页面一致，也不替代真实用户验收。

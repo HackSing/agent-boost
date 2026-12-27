@@ -511,6 +511,7 @@ def _build_delivery_checklist(
     style_id: str,
     packet_ref: str,
     visual_prompt_ref: str | None,
+    proto_prompt_ref: str | None = None,
 ) -> list[str]:
     evidence_dir = f"{Path(packet_ref).parent.as_posix()}/evidence"
     inspect_cmd = f"`python3 scripts/harness.py runtime inspect --target . --image {evidence_dir}/<图1> --image {evidence_dir}/<图2> --check-bleed --json`"
@@ -537,11 +538,17 @@ def _build_delivery_checklist(
         if visual_prompt_ref
         else f"4. **完工后台截图自查与轻量收尾**：在后台截取真实渲染图放入 `{evidence_dir}/`，先跑 `runtime inspect` 确认非空白/尺寸匹配；C 级本地 `{packet_ref}` 每项写 1 句精炼事实即可（不把千字审查长文塞回本地临时包），最后用 `report init` + `report closeout --packet {packet_ref}` 一键完成收尾总检。"
     )
+    proto_gate = (
+        f"呈交用户前必须先无头截双视口与关键状态图（`.docs-harness/views/{task}-prototype-shots/`）、"
+        f"运行 `runtime inspect` 并按 `{proto_prompt_ref}` 过「产品视觉总监」预审修清 P0/P1"
+        if proto_prompt_ref
+        else "呈交用户前须先无头截双视口与关键状态图、跑 `runtime inspect` 并自审或过「产品视觉总监」盲审修清 P0/P1"
+    )
     return [
         "## 四、前端交付四步执行清单",
         "",
         "1. **先锁 Token 与既有组件**：先读上方探测到的项目设计 Token 与既有共享组件库，确定本次复用的颜色、间距、圆角与状态组件，不重复造野生轮子。",
-        f"2. **较大改动先出可点击原型确认**：新增页面、核心弹窗或布局交互大改时，按本风格先生成单文件可点击原型（`.docs-harness/views/{task}-prototype.html`，含正常/空/加载/错误状态切换与双视口预览），经用户确认后再写正式代码（正式代码严禁直接复制原型的内联样式）。",
+        f"2. **较大改动先出原型并先过视觉预审，再交用户确认**：新增页面、核心弹窗或布局交互大改时，按本风格生成单文件可点击原型（`.docs-harness/views/{task}-prototype.html`，含正常/空/加载/错误状态切换与双视口预览）；**{proto_gate}**，严禁未审先交粗糙初稿给用户，确认后再写正式代码（禁复制原型内联样式）。",
         "3. **全状态与纯消费者文案实现**：同步实现正常、空状态（带明确下一步引导按钮）、加载态、错误恢复态与聚焦/悬停态；所有可见文字必须用普通用户语言，严禁漏出英文异常名、错误码、字段名或只写“操作失败”。",
         closeout_line,
     ]
@@ -555,6 +562,7 @@ def build_frontend_design_brief(
     token_files: list[str],
     packet_ref: str,
     visual_prompt_ref: str | None,
+    proto_prompt_ref: str | None = None,
     capture_setup: dict[str, list[str]] | None = None,
 ) -> str:
     profile = VISUAL_STYLE_PROFILES[style_id]
@@ -563,7 +571,8 @@ def build_frontend_design_brief(
     token_lines = format_token_guidance_lines(token_files, for_reviewer=False)
     capture_lines = [] if is_visual_asset_style(style_id) else format_capture_guidance_lines(capture_setup)
     checklist = _build_delivery_checklist(
-        task=task, style_id=style_id, packet_ref=packet_ref, visual_prompt_ref=visual_prompt_ref,
+        task=task, style_id=style_id, packet_ref=packet_ref,
+        visual_prompt_ref=visual_prompt_ref, proto_prompt_ref=proto_prompt_ref,
     )
     heading = (
         f"# 视觉素材设计与 AI 生图前置规范（{task}）"
@@ -571,25 +580,12 @@ def build_frontend_design_brief(
         else f"# 前端设计风格与项目 Token 实现前置规范（{task}）"
     )
     return "\n".join([
-        heading,
-        "",
+        heading, "",
         "> **主智能体开工前必读（写生图提示词、HTML 原型或正式 UI 代码前必须加载本规范）**：",
         f"> 当前任务运行面为 `{surface}`，绑定设计风格为 **`{profile.id}` — {profile.label}**（适用：{profile.scenarios}）。",
         "> 如需切换场景（例如海报封面用 `--style cover_editorial`、产品插图用 `--style illustration_asset`、苹果原生用 `--style ios_hig`、安卓用 `--style android_material`），请用 `runtime init ... --style <风格> --force` 重新生成。",
-        "",
-        "## 一、分端/分场景正向设计基因（实现基线）",
-        "",
-        *dna_lines,
-        "",
-        "## 二、跨端串味与廉价感一票否决禁区（实现与生图时严禁触犯）",
-        "",
-        *ban_lines,
-        "",
-        "## 三、当前项目设计 Token 与组件复用约束",
-        "",
-        *token_lines,
-        *capture_lines,
-        "",
-        *checklist,
-        "",
+        "", "## 一、分端/分场景正向设计基因（实现基线）", "", *dna_lines,
+        "", "## 二、跨端串味与廉价感一票否决禁区（实现与生图时严禁触犯）", "", *ban_lines,
+        "", "## 三、当前项目设计 Token 与组件复用约束", "", *token_lines, *capture_lines,
+        "", *checklist, "",
     ])

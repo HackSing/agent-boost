@@ -33,12 +33,13 @@ trigger: always_on
 
 ## 视觉审查与生图子智能体提速铁律
 
-- **视觉审查默认轻量档 + 禁写像素脚本**：委派「产品视觉总监」审查截图/封面/插图时，\
-调用 `invoke_subagent(TypeName="research", Role="产品视觉总监", Model="flash", ...)` 默认走轻量快速档\
-（仅极复杂多图美学争议时才升级 `inherit`）；任务书必须明确**禁止视觉总监临场编写或运行 Python/shell 像素测量脚本**，\
+- **原型呈交前与完工后双门禁（轻量档 + 禁写像素脚本）**：无论是**可点击交互原型呈交用户确认前**还是**正式功能完工截图后**，\
+委派「产品视觉总监」审查截图/封面/插图时，均调用 `invoke_subagent(TypeName="research", Role="产品视觉总监", Model="flash", ...)` \
+走轻量快速档（仅极复杂多图美学争议时才升级 `inherit`）；任务书必须明确**禁止视觉总监临场编写或运行 Python/shell 像素测量脚本**，\
 单轮只做 1–2 次纯读图与 Token 查阅后快速裁决；4K 放大镜下几像素级微差归 `P2` 放行，不触发返工。
 - **确定性体检前置 + 审查结果结构化直通 + 二审复用原会话**：送审前先跑 `harness.py runtime inspect`（或项目既有硬校验脚本）0.3 秒算出真实分辨率、\
-白/黑屏废图、边缘漏底与出血留白并贴入任务书；无论复杂或 C 级任务，均要求视觉总监直接返回可直接落盘的 `ui.visual_review` 标准 JSON 块（或 5 行精炼裁决），\
+白/黑屏废图、边缘漏底与出血留白并贴入任务书（原型截图存 `.docs-harness/views/<task>-prototype-shots/`，正式证据截图存 `evidence/`）；\
+无论复杂或 C 级任务，均要求视觉总监直接返回可直接落盘的 `ui.visual_review` 标准 JSON 块（或 5 行精炼裁决），\
 主智能体核对后原样并入，严禁在高上下文下逐字重抄长文；C 级 `risk=simple` 本地临时 `packet.json` 每项保持一句精炼事实，不把千字审查长文灌入本地临时包；\
 若打回修改，第 2/3 轮**必须用 `send_message` 复用同一视觉总监子智能体**，仅重读改动图做增量复核，严禁另起新会话从头全审。
 - **AI 生图源头画芯与排版解耦**：调 `image-generator` 或外部生图通道生成封面/插图底板时，\
@@ -143,11 +144,15 @@ trigger: always_on
 启用 Docs Harness 的项目同步留档 `.docs-harness/views/<task>-prototype.html`）。
 - 回复中直接给出成对的 Artifact Markdown 链接供右侧全幅面板打开交互操作，**严禁**使用 `<agent-embed>` 内联进狭窄聊天流裁切高度，\
 也无需另起本地浏览器服务；原型内置多状态切换与双视口预览（复杂评审按需采用三段式结构），正式编码禁复制原型内联样式。
+- **原型交付前必过无头截图 + 视觉总监预审（严禁未审先交粗糙初稿）**：首版与每次改版原型呈交用户确认前，必须在后台无头渲染截取桌面/移动双视口及关键状态图\
+（Web/HTML 优先 `airweb` 无头模式，零抢焦；截入 `.docs-harness/views/<task>-prototype-shots/`），先跑 `python3 scripts/harness.py runtime inspect` 做 0.3 秒本地像素体检，\
+再委派 `invoke_subagent(TypeName="research", Role="产品视觉总监", Model="flash", ...)`（优先使用 `.docs-harness/inputs/<task>-prototype-review-prompt.md`）按分端风格、项目 Token 与六维红线盲审；\
+若存在任何 `P0`/`P1` 视觉、布局、对比度、溢出或粗糙草稿问题，必须走局部补丁修复重截并 `send_message` 复用同一视觉总监会话增量复核至 `approved`（最多 2–3 轮）后，才把原型链接呈交给用户确认。
 - **先对齐真 UI、局部精修、大原型隔离主上下文**：已有项目改造画第 1 版原型前先对齐现有真实 UI 结构，避免画通用皮整版返工；\
 已有原型二次精修一律局部补丁修改，**严禁**整文件覆写；已派只读 UI 规格调研子智能体时先等回传再落原型不抢跑；\
 **多屏/多状态或预计多轮迭代的交互原型默认委派独立可复用子智能体落盘与精修**\
-（首版 `invoke_subagent(TypeName="self", Role="交互原型工程师")` 写 `.docs-harness/views/<task>-prototype.html` 并同步到父会话 Artifact 路径，\
-后续改版与无头脚本走查一律 `send_message` 复用该子智能体做局部补丁，主会话只审摘要与链接，不将数千行 HTML 源码或原型走查截图灌进主对话历史）。
+（首版 `invoke_subagent(TypeName="self", Role="交互原型工程师")` 写 `.docs-harness/views/<task>-prototype.html` 并完成无头截图与视觉总监预审通过后同步到父会话 Artifact 路径，\
+后续改版与无头截图复核一律 `send_message` 复用该子智能体做局部补丁，主会话只审摘要与链接，不将数千行 HTML 源码或原型走查截图灌进主对话历史）。
 
 ## 4. 任务收尾分流
 - 有改动的任务收尾按「结果 → 要你定 → 你没要求的改动 → 局限」四块写给用户做决定，\
