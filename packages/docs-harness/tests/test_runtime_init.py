@@ -47,6 +47,8 @@ class RuntimeInitAndMobileUiTest(HarnessTestBase):
         brief_text = (self.project / created["design_brief_ref"]).read_text(encoding="utf-8")
         self.assertIn("demo-ui-prototype-review-prompt.md", brief_text)
         self.assertIn("严禁未审先交粗糙初稿给用户", brief_text)
+        self.assertIn("等大等重卡片墙平铺", brief_text)
+        self.assertIn("伴生评审文档", brief_text)
         proto_prompt_file = self.project / created["prototype_review_prompt_ref"]
         self.assertTrue(proto_prompt_file.is_file())
         proto_prompt_text = proto_prompt_file.read_text(encoding="utf-8")
@@ -56,6 +58,8 @@ class RuntimeInitAndMobileUiTest(HarnessTestBase):
             ".docs-harness/views/demo-ui-prototype-shots/viewport-2.png",
             "严禁未审先交粗糙初稿给用户",
             "原型交付红线",
+            "把设计解释/免责废话塞进页面 DOM",
+            "全页等权卡片平铺失焦",
         ):
             self.assertIn(needle, proto_prompt_text)
         prompt_file = self.project / created["visual_review_prompt_ref"]
@@ -70,6 +74,8 @@ class RuntimeInitAndMobileUiTest(HarnessTestBase):
             "dimension_checks",
             "token_compliance",
             "hierarchy",
+            "等大等重卡片墙平铺",
+            "解释性/防御性文案墙",
             "responsive",
             "二审/三审增量复核铁律",
             "仅重读本轮明确列出的已修改截图",

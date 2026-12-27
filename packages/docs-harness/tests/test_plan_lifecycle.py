@@ -184,12 +184,15 @@ class PlanLifecycleTest(HarnessTestBase):
             self.assertTrue(fields[field_id]["guidance"])
         self.assertIn(".docs-harness/views/<task>-prototype.html", fields["interactive_prototype"]["guidance"])
         self.assertIn("-prototype-review-prompt.md", fields["interactive_prototype"]["guidance"])
+        self.assertIn("等大等重卡片平铺", fields["interactive_prototype"]["guidance"])
+        self.assertIn("伴生评审文档", fields["interactive_prototype"]["guidance"])
         self.assertIn("产品视觉总监", fields["interactive_prototype"]["guidance"])
         self.assertIn("产品视觉总监", fields["runtime_acceptance"]["guidance"])
         self.assertIn("-visual-director-prompt.md", fields["runtime_acceptance"]["guidance"])
         self.assertIn("ui.visual_review", fields["runtime_acceptance"]["guidance"])
         self.assertIn("Dribbble", fields["visual_responsive"]["guidance"])
         self.assertIn("消费者", fields["consumer_copy"]["guidance"])
+        self.assertIn("防御性免责话术", fields["consumer_copy"]["guidance"])
         self.assertIn("设计 token", fields["design_system_reuse"]["guidance"])
     def test_plan_create_validates_and_freezes_only_selected_fields(self) -> None:
         selection = self.run_cli(

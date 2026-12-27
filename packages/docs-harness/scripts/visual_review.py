@@ -27,7 +27,7 @@ VISUAL_REVIEW_DIMENSION_SPECS: tuple[tuple[str, str, str], ...] = (
     (
         "hierarchy",
         "首屏主次层级",
-        "3 秒内必须看清唯一主行动点（Primary CTA）；多按钮同等高亮抢戏或区块堆砌无主次分组 → 记 P0/P1 打回",
+        "3 秒内必须看清唯一首屏主视觉焦点与唯一主行动点（Primary CTA）；多按钮同等高亮抢戏、或出现多块等大等重卡片墙平铺且无主从面积差与渐进披露 → 记 P0/P1 打回",
     ),
     (
         "spacing",
@@ -47,7 +47,7 @@ VISUAL_REVIEW_DIMENSION_SPECS: tuple[tuple[str, str, str], ...] = (
     (
         "copy",
         "纯用户语言文案",
-        "出现任何开发者黑话（英文异常名/错误码/字段名/CLI 参数/内部术语）或报错不给下一步操作 → 直接记 P0 打回",
+        "出现开发者黑话（英文异常名/错误码/字段名/CLI 参数/内部术语）或报错不给下一步操作 → 记 P0 打回；出现解释性/防御性文案墙（超过 2 行的功能自述、免责提示、“注：/演示数据”等元话术塞满界面） → 记 P1 打回",
     ),
     (
         "responsive",
@@ -322,7 +322,7 @@ def _render_blind_review_prompt(
     rubric_lines = [f"- **`{key}`（{label}）**：{rule}。" for key, label, rule in dims_spec]
     if prototype:
         rubric_lines.append(
-            "- **原型交付红线**：严禁放行未对齐真实界面结构、白底黑字简陋线框、AI 塑料感渐变堆砌或主按钮/状态切换器不可辨识的粗糙草稿。"
+            "- **原型交付红线**：严禁放行未对齐真实界面结构、白底黑字简陋线框、AI 塑料感渐变堆砌、把设计解释/免责废话塞进页面 DOM、或全页等权卡片平铺失焦的粗糙草稿。"
         )
     output_example = _build_blind_review_output_example(style_id, refs, dims_spec)
     rubric_heading = "## 第三步：六维视觉素材红线核查（`dimension_checks`，沿用标准 6 键映射）" if is_visual_asset_style(style_id) else "## 第三步：六维通用视觉红线核查（`dimension_checks`）"
@@ -343,7 +343,7 @@ def _render_blind_review_prompt(
         *rubric_lines, "", "## 第四步：严格分级裁决规则与强制输出格式", "",
         "- **严重度分级（严防为放大镜微瑕无谓返工）**：\n"
         "  - `P0`（阻断必改）：跨端风格严重违和、脱离项目 Token 野生乱配、漏开发黑话/错字/AI 乱码畸变、响应式或缩略图截断挤叠糊团、字色发虚看不清或假图残图；\n"
-        "  - `P1`（显性体验缺陷必改）：肉眼一眼可见的主次不分、贴边爆框拥挤、明显字重失衡或基线歪斜、廉价简笔画/塑料感退化、空/错状态无引导；\n"
+        "  - `P1`（显性体验缺陷必改）：肉眼一眼可见的主次不分或等权卡片墙平铺、防御性解释长文案膨胀、贴边爆框拥挤、明显字重失衡或基线歪斜、廉价简笔画/塑料感退化、空/错状态无引导；\n"
         "  - `P2`（不阻断放行建议）：放大到原图才察觉的几像素级微差、轻微装饰尺寸偏好、锦上添花的润色建议或具体设计亮点肯定。",
         "- **裁决铁律**：仅当存在明确 `P0` 或肉眼显性 `P1` 问题时，`verdict` 必须为 `\"changes_requested\"`；"
         "**绝不为纯 `P2` 细枝末节打回返工**——当端风格、项目 Token 与六个维度全部无 `P0`/`P1` 瑕疵时，直接给 `\"approved\"` 并在 `findings` 记录 `P2` 建议。",
