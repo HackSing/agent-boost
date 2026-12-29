@@ -17,7 +17,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
@@ -35,9 +35,9 @@ _CHALLENGE_CHECKS = "[Docs Harness 补查]"
 _LEGACY_MARKER = "这是最小的治本方案吗？请只做 1 轮"
 PLAN_CHALLENGE_REASON = (
     _CHALLENGE_CHECKS + "请对当前方案做 1 轮系统性全链路治本核查："
-    "① 查清根因与真源：找到真正出错的源头和状态归属；凡因底层、框架、三方库或旧注释“做不到”而绕行的，必须直接读一手源码核实。"
-    "② 顺着调用链查全：区分实际执行到的调用和无关定义，排查同类入口、上下游路径及调用方，说明哪些一并修复、哪些排除及理由。"
-    "③ 在根因层做最小修复：去掉只遮住症状的局部特判、假状态和临时兜底，并说明当前问题与同类场景如何验证。"
+    "① 查清根因与真源：定位出错源头与状态归属；凡称底层/三方库/旧注释“做不到”而绕行的，须直接读一手源码核实。"
+    "② 顺着调用链查全：区分实际执行到的调用和无关定义，排查同类入口、上下游路径及调用方与同链路隐藏缺陷，分级说明哪些一并修复、哪些排除及理由。"
+    "③ 在根因层做最小修复：去掉遮住症状的局部特判、假状态和临时兜底，说明当前问题与同类场景如何验证。"
     "④ 如实收口并守边界：已核实无误直接维持方案收口，未验证项标“待测”并给最小实验；若原任务只要方案，不要改代码。"
 )
 _AGY_SUFFIX = "保留自包含结论，前文会折叠到 Worked for。"
@@ -89,7 +89,7 @@ MANUAL_CHALLENGE_RE = re.compile(
 )
 ORCA_BOT_DIR_RE = re.compile(r"(^|[\\/])\.orca[\\/]bots([\\/]|$)", re.IGNORECASE)
 ORCA_HOST_PATH_RE = re.compile(r"(^|[\\/])orca[\\/](agy-sessions|claude-agent-view|chat-scratch)([\\/]|$)", re.IGNORECASE)
-NON_PLAN_ARTIFACT_NAME_RE = re.compile(r"(mockup|wireframe|prototype|visual[_-]?preview|ui[_-]?preview|walkthrough|screenshot)", re.IGNORECASE)
+NON_PLAN_ARTIFACT_NAME_RE = _gate._NON_PLAN_ARTIFACT_RE
 NON_PLAN_ARTIFACT_SUMMARY_RE = re.compile(r"(模拟图|效果图|设计图|原型图|视觉.{0,4}预览|交互原型|生图|mockup|wireframe|visual\s+preview)", re.IGNORECASE)
 USER_REQUEST_BLOCK_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)
 
@@ -179,7 +179,7 @@ def _is_non_plan_feedback_artifact(path_str: str, meta: dict[str, Any]) -> bool:
     return bool((basename and NON_PLAN_ARTIFACT_NAME_RE.search(basename)) or (summary and NON_PLAN_ARTIFACT_SUMMARY_RE.search(summary)))
 
 
-def _classify_edit_tool(name: str, args: dict[str, Any]) -> tuple[bool, bool, list[str]]:
+def _classify_edit_tool(name: str, args: dict[str, Any], session_paths: Sequence[str] = ()) -> tuple[bool, bool, list[str]]:
     if name in ("write_file", "edit_file", "Write", "Edit", "MultiEdit", "NotebookEdit", "write", "edit", "str_replace_editor"):
         path_val = str(_unquote_arg(args.get("Path", args.get("path", args.get("file_path", "")))) or "")
         meta = _unquote_arg(args.get("ArtifactMetadata"))
@@ -187,20 +187,20 @@ def _classify_edit_tool(name: str, args: dict[str, Any]) -> tuple[bool, bool, li
             return (True, False, [path_val])
         if isinstance(meta, dict) and meta.get("RequestFeedback"):
             return (False, False, []) if _is_non_plan_feedback_artifact(path_val, meta) else (True, False, [path_val] if path_val else [])
-        return (False, False, []) if _gate.is_non_code_doc_path(path_val) else (False, True, [])
+        return (False, False, []) if _gate.is_non_code_doc_path(path_val, session_paths) else (False, True, [])
     if name == "apply_edits":
         edits = _unquote_arg(args.get("edits"))
         if not isinstance(edits, list):
             return (False, True, [])
         paths = [str(item.get("path", "")) if isinstance(item, dict) else "" for item in edits]
         plan_paths = [p for p in paths if _is_plan_path(p)]
-        return (bool(plan_paths), any(not _is_plan_path(p) and not _gate.is_non_code_doc_path(p) for p in paths), plan_paths)
+        return (bool(plan_paths), any(not _is_plan_path(p) and not _gate.is_non_code_doc_path(p, session_paths) for p in paths), plan_paths)
     if name == "apply_patch":
         paths = _gate.extract_patch_paths(str(_unquote_arg(args.get("patch", args.get("input", ""))) or ""))
         if not paths:
             return (False, True, [])
         plan_paths = [p for p in paths if _is_plan_path(p)]
-        return (bool(plan_paths), any(not _is_plan_path(p) and not _gate.is_non_code_doc_path(p) for p in paths), plan_paths)
+        return (bool(plan_paths), any(not _is_plan_path(p) and not _gate.is_non_code_doc_path(p, session_paths) for p in paths), plan_paths)
     return (False, True, [])
 
 
@@ -256,7 +256,7 @@ def _append_unique(target: list[str], items: list[str]) -> None:
             target.append(item)
 
 
-def _record_tool_call(name: str, args: dict[str, Any], state: dict[str, Any]) -> None:
+def _record_tool_call(name: str, args: dict[str, Any], state: dict[str, Any], session_paths: Sequence[str] = ()) -> None:
     name = FAST_ALIASES.get(name, name)
     if name in QUESTION_TOOLS:
         state["asked_user"] = True
@@ -273,10 +273,10 @@ def _record_tool_call(name: str, args: dict[str, Any], state: dict[str, Any]) ->
     if name == "exec":
         raw = str(args.get("input", "") or args.get("code", "") or "")
         for tool, params in _exec_calls(raw):
-            _record_tool_call(tool, params, state)
+            _record_tool_call(tool, params, state, session_paths)
         return
     if name in EDIT_TOOLS:
-        is_plan, is_code, plan_paths = _classify_edit_tool(name, args)
+        is_plan, is_code, plan_paths = _classify_edit_tool(name, args, session_paths)
         state["created_plan"] = state["created_plan"] or is_plan
         state["edited_code"] = state["edited_code"] or is_code
         _append_unique(state.setdefault("written_plan_paths", []), plan_paths)
@@ -469,12 +469,15 @@ def _completed_commands(entries: list[dict[str, Any]], default_cwd: str = "") ->
     return results
 
 
-def _extract_turn_summary(entries: list[dict[str, Any]], default_cwd: str = "") -> tuple[str, dict[str, Any]]:
+def _extract_turn_summary(
+    entries: list[dict[str, Any]], default_cwd: str = "", session_paths: Sequence[str] = (),
+) -> tuple[str, dict[str, Any]]:
     last_user_idx, user_text = -1, ""
     for idx, entry in enumerate(entries):
         is_human, text = _is_human_turn_entry(entry)
         if is_human:
             last_user_idx, user_text = idx, text
+    effective_paths = tuple(session_paths) or ((default_cwd,) if default_cwd else ())
     state: dict[str, Any] = {
         "created_plan": False, "edited_code": False, "inspected_code": False, "asked_user": False,
         "already_challenged": False, "dispatched_worker": False, "written_plan_paths": [],
@@ -493,14 +496,14 @@ def _extract_turn_summary(entries: list[dict[str, Any]], default_cwd: str = "") 
             state["final_reply"] = _extract_content_text(entry.get("content")) or state["final_reply"]
             for call in entry.get("tool_calls") or []:
                 if isinstance(call, dict):
-                    _record_tool_call(str(call.get("name", "")), call.get("args") or {}, state)
+                    _record_tool_call(str(call.get("name", "")), call.get("args") or {}, state, effective_paths)
         elif etype == "response_item":
             pl = entry.get("payload") if isinstance(entry.get("payload"), dict) else {}
             ptype = pl.get("type")
             if ptype == "message" and pl.get("role") == "assistant":
                 state["final_reply"] = _extract_content_text(pl.get("content")) or state["final_reply"]
             elif ptype in ("function_call", "custom_tool_call"):
-                _record_tool_call(str(pl.get("name", "")), _parse_args_dict(pl.get("arguments") if ptype == "function_call" else pl.get("input")), state)
+                _record_tool_call(str(pl.get("name", "")), _parse_args_dict(pl.get("arguments") if ptype == "function_call" else pl.get("input")), state, effective_paths)
             elif _is_injected_challenge_entry(entry):
                 state["already_challenged"] = True
         elif etype == "assistant/message":
@@ -509,7 +512,7 @@ def _extract_turn_summary(entries: list[dict[str, Any]], default_cwd: str = "") 
             state["final_reply"] = _extract_content_text(msg_obj.get("content")) or state["final_reply"]
         elif etype == "tool/call":
             data = entry.get("data") if isinstance(entry.get("data"), dict) else {}
-            _record_tool_call(str(data.get("name", "")), _parse_args_dict(data.get("arguments")), state)
+            _record_tool_call(str(data.get("name", "")), _parse_args_dict(data.get("arguments")), state, effective_paths)
         else:
             msg = entry.get("message") if isinstance(entry.get("message"), dict) else entry
             if (msg.get("role") or etype) == "assistant":
@@ -517,7 +520,7 @@ def _extract_turn_summary(entries: list[dict[str, Any]], default_cwd: str = "") 
                 state["final_reply"] = _extract_content_text(content) or state["final_reply"]
                 for block in (content if isinstance(content, list) else ()):
                     if isinstance(block, dict) and block.get("type") == "tool_use":
-                        _record_tool_call(str(block.get("name", "")), block.get("input") if isinstance(block.get("input"), dict) else {}, state)
+                        _record_tool_call(str(block.get("name", "")), block.get("input") if isinstance(block.get("input"), dict) else {}, state, effective_paths)
             elif _is_injected_challenge_entry(entry):
                 state["already_challenged"] = True
     state.pop("_completed_commands", None)
@@ -643,7 +646,7 @@ def _parse_turn_context(payload: dict[str, Any], fallback_cwd: str) -> tuple[str
     transcript_path = str(payload.get("transcriptPath") or payload.get("transcript_path") or "")
     skey, session_paths = _session_key(payload, transcript_path, fallback_cwd), _collect_session_paths(payload, fallback_cwd)
     default_cwd = session_paths[0] if session_paths else fallback_cwd
-    transcript_user, state = _extract_turn_summary(_read_jsonl(transcript_path), default_cwd)
+    transcript_user, state = _extract_turn_summary(_read_jsonl(transcript_path), default_cwd, session_paths)
     _merge_inline_summary(state, payload, default_cwd)
     user_text = _extract_user_text(str(payload.get("lastUserInput") or payload.get("prompt") or "")) or transcript_user
     return (dialect, transcript_path, skey, session_paths, user_text, state, _turn_sig(payload, state["last_user_idx"], user_text))
@@ -658,14 +661,14 @@ def _stop_plan_decision(
             state, written_paths, ref_paths, ref_hints,
             plan_challenge_reason=PLAN_CHALLENGE_REASON, attestation_path=attestation_path,
         )
-    if state["edited_code"]:
-        return ("", "no_trigger", [])
     if written_paths:
         ver = _gate.verify_plan_paths(written_paths, store_path=attestation_path)
         if ver["stale"] or ver["unverified"]:
             return (PLAN_CHALLENGE_REASON, "plan_artifact_stale" if ver["stale"] else "plan_artifact_gate", [Path(p) for p in ver["stale"] + ver["unverified"]])
-        if ver["verified"]:
+        if ver["verified"] and not state["edited_code"]:
             return ("", "verified_plan_artifact", [])
+    if state["edited_code"]:
+        return ("", "no_trigger", [])
     if state["created_plan"]:
         return (PLAN_CHALLENGE_REASON, "plan_artifact_gate", [])
     return ("", "no_trigger", [])

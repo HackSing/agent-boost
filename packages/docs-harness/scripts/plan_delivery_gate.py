@@ -10,7 +10,7 @@ import re
 import tempfile
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 from urllib.parse import unquote
 
 ATTESTATION_ENV = "DOCS_HARNESS_PLAN_ATTESTATION_FILE"
@@ -26,7 +26,19 @@ EXCLUDED_PLAN_BASENAMES = frozenset({
     "readme.md", "changelog.md", "todo.md", "index.md", "codemap.md", "license.md", "contributing.md",
 })
 _NON_CODE_DRAFT_RE = re.compile(r"(^|/)\.docs-harness/(inputs|tasks|reports)/", re.I)
-_NON_PLAN_ARTIFACT_RE = re.compile(r"(mockup|wireframe|prototype|visual[_-]?preview|ui[_-]?preview|walkthrough|screenshot)", re.I)
+_NON_PLAN_ARTIFACT_RE = re.compile(
+    r"(mockup|wireframe|prototype|visual[_-]?preview|ui[_-]?preview|walkthrough|screenshot|review[_-]?spec)", re.I,
+)
+_NON_CODE_DOC_EXT_RE = re.compile(r"\.(?:md|markdown|txt|html?|svg|png|jpe?g|webp|pdf)$", re.I)
+_NON_CODE_ARTIFACT_DIR_RE = re.compile(
+    r"(?:^|/)(?:\.docs-harness/(?:inputs|tasks|reports|views|runtime)/"
+    r"|\.gemini/antigravity/brain/"
+    r"|brain/[^/]+/(?:scratch|\.system_generated|\.user_uploaded)/"
+    r"|\.(?:claude|codex|dsh)/"
+    r"|docs/(?:knowledge|acceptance|adr|runtime-verification|plans/archive)/"
+    r"|docs/.*\.(?:md|txt|rst|adoc)$)",
+    re.I,
+)
 _EXCLUDED_PLAN_PREFIX_RE = re.compile(r"(^|/)(tests?|__tests__|fixtures|testdata|mocks|examples|node_modules|\.git)/", re.I)
 _PLAN_SUFFIX_RE = re.compile(
     r"(?:^|/)((?:docs/|\.docs-harness/)?plans/(?!archive/)[^/]+(?:/[^/]+)*\.(?:md|json)"
@@ -115,12 +127,44 @@ def is_plan_artifact_path(path_str: str) -> bool:
     return not ("brain/" in m.group(1).lower() and _NON_PLAN_ARTIFACT_RE.search(norm.rsplit("/", 1)[-1]))
 
 
-def is_non_code_doc_path(path_str: str) -> bool:
-    """草稿目录或标准项目索引文档（如 docs/INDEX.md、CHANGELOG.md），不视为业务代码改动。"""
-    norm = _norm(path_str)
-    if not norm:
+def _is_outside_workspace(norm: str, session_paths: Sequence[str]) -> bool:
+    if not session_paths or not norm or _is_unc_path(norm):
         return False
-    return bool(_NON_CODE_DRAFT_RE.search(norm) or norm.rsplit("/", 1)[-1].lower() in EXCLUDED_PLAN_BASENAMES)
+    cand = Path(norm)
+    if not cand.is_absolute():
+        return False
+    roots = [Path(r) for r in session_paths if isinstance(r, str) and r.strip() and not _is_unc_path(r)]
+    if not roots:
+        return False
+    try:
+        cand_resolved = cand.resolve(strict=False)
+        for root in roots:
+            root_resolved = root.resolve(strict=False)
+            if hasattr(cand_resolved, "is_relative_to"):
+                if cand_resolved.is_relative_to(root_resolved):
+                    return False
+            else:
+                try:
+                    cand_resolved.relative_to(root_resolved)
+                    return False
+                except ValueError:
+                    continue
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def is_non_code_doc_path(path_str: str, session_paths: Sequence[str] = ()) -> bool:
+    """草稿、脑目录、治理文档、设计原型产物或工作区外路径，不视为业务代码改动。"""
+    norm = _norm(path_str)
+    if not norm or is_plan_artifact_path(norm):
+        return False
+    base = norm.rsplit("/", 1)[-1]
+    if base.lower() in EXCLUDED_PLAN_BASENAMES or _NON_CODE_ARTIFACT_DIR_RE.search(norm):
+        return True
+    if _NON_PLAN_ARTIFACT_RE.search(base) and _NON_CODE_DOC_EXT_RE.search(base):
+        return True
+    return _is_outside_workspace(norm, session_paths)
 
 
 def relative_plan_suffix(path_str: str) -> str:

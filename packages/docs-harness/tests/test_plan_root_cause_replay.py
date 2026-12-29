@@ -178,6 +178,8 @@ class StopHookReplayAndDiagnosticsTest(unittest.TestCase):
             "② 顺着调用链查全",
             "区分实际执行到的调用和无关定义",
             "同类入口、上下游路径及调用方",
+            "同链路隐藏缺陷",
+            "分级",
             "哪些一并修复、哪些排除及理由",
             "③ 在根因层做最小修复",
             "局部特判、假状态和临时兜底",
@@ -370,6 +372,66 @@ class StopHookReplayAndDiagnosticsTest(unittest.TestCase):
         self.assertEqual(out["countAfterFail"], 0)
         self.assertEqual(out["totalSteered"], 1)
         self.assertEqual(out["pre"]["kind"], "allow")
+
+    def test_non_code_artifacts_and_outside_workspace_paths_do_not_bypass_plan_gate(self) -> None:
+        from plan_delivery_gate import is_non_code_doc_path  # noqa: E402
+
+        repo = self.tmp_dir / "repo"
+        plan_file = repo / "docs" / "plans" / "proto-plan.md"
+        plan_file.parent.mkdir(parents=True)
+        plan_file.write_text("# Proto Plan\n", encoding="utf-8")
+
+        non_code_samples = (
+            str(repo / ".docs-harness" / "views" / "demo-prototype.html"),
+            str(repo / ".docs-harness" / "runtime" / "task" / "packet.json"),
+            str(repo / "docs" / "architecture.md"),
+            str(repo / "docs" / "knowledge" / "fact.json"),
+            r"C:\Users\demo\.gemini\antigravity\brain\conv-1\demo_review_spec.md",
+            str(self.tmp_dir / "outside" / "notes.md"),
+        )
+        for sample in non_code_samples:
+            self.assertTrue(is_non_code_doc_path(sample, (str(repo),)), sample)
+        self.assertFalse(is_non_code_doc_path(str(plan_file), (str(repo),)))
+        self.assertFalse(is_non_code_doc_path(str(repo / "src" / "main.py"), (str(repo),)))
+
+        plugin = (ROOT / "scripts/dsh_root_cause_plugin.mjs").as_uri()
+        js = f"import {{ isNonCodeDocPath, isPlanPath }} from {json.dumps(plugin)};\n" + """
+            const payload = JSON.parse(process.argv[1]);
+            console.log(JSON.stringify({
+              nonCode: payload.samples.map(s => isNonCodeDocPath(s, payload.cwd)),
+              planIsNonCode: isNonCodeDocPath(payload.plan, payload.cwd),
+              planOk: isPlanPath(payload.plan),
+              srcIsNonCode: isNonCodeDocPath(payload.src, payload.cwd),
+            }));
+        """
+        node_res = json.loads(subprocess.run(
+            ["node", "--input-type=module", "-e", js, json.dumps({
+                "cwd": str(repo), "samples": list(non_code_samples),
+                "plan": str(plan_file), "src": str(repo / "src" / "main.py"),
+            })],
+            capture_output=True, text=True, check=True,
+        ).stdout)
+        self.assertEqual(node_res["nonCode"], [True] * len(non_code_samples))
+        self.assertFalse(node_res["planIsNonCode"])
+        self.assertTrue(node_res["planOk"])
+        self.assertFalse(node_res["srcIsNonCode"])
+
+        tpath = self.tmp_dir / "agy_proto_with_plan.jsonl"
+        tpath.write_text("\n".join(json.dumps(item, ensure_ascii=False) for item in (
+            {"type": "USER_INPUT", "content": "出个改版方案并给原型预览"},
+            {"type": "PLANNER_RESPONSE", "tool_calls": [
+                {"name": "write_file", "args": {"Path": json.dumps(str(plan_file))}},
+                {"name": "write_file", "args": {"Path": json.dumps(non_code_samples[0])}},
+                {"name": "write_file", "args": {"Path": json.dumps(non_code_samples[4])}},
+            ]},
+            {"type": "PLANNER_RESPONSE", "content": "方案与原型已落盘。"},
+        )) + "\n", encoding="utf-8")
+        hit = evaluate_stop({
+            "hookEventName": "Stop", "terminationReason": "NO_TOOL_CALL", "fullyIdle": True,
+            "continuationActive": False, "conversationId": "conv-proto-plan", "cwd": str(repo),
+            "transcriptPath": str(tpath), "lastUserInput": "出个改版方案并给原型预览",
+        }, guard_cache_path=self.tmp_dir / "g_proto_plan.json", attestation_path=self.attest)
+        self.assertEqual(hit, {"decision": "continue", "reason": PLAN_CHALLENGE_REASON + _AGY_SUFFIX})
 
 
 if __name__ == "__main__":

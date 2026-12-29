@@ -86,6 +86,7 @@ class BackgroundVerificationPromptTest(unittest.TestCase):
             "ui.visual_review",
             "公共接口摘要",
             "共享锁构建/测试收口回主会话",
+            "顺查整条链路相邻隐患",
         ):
             self.assertIn(phrase, prompt_text)
             self.assertIn(phrase, agents_text)

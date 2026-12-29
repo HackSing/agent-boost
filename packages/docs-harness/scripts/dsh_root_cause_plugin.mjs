@@ -39,7 +39,9 @@ const SHELL_TOOLS = new Set(["bash", "pwsh", "pwsh_persistent", "run_checks"]);
 const PLAN_PATH_RE = /(^|[\\/])((?:docs[\\/]|\.docs-harness[\\/])?plans[\\/](?!archive[\\/]).+\.(md|json)|brain[\\/][^\\/]+[\\/](?:[^\\/]*[_.-])?plan(?:[_.-][^\\/]*)?\.md|implementation_plan\.md)$/i;
 const EXCLUDED_PLAN_NAME_RE = /(^|[\\/])(readme|changelog|todo|index|codemap|license|contributing)\.md$/i;
 const NON_CODE_DRAFT_RE = /(^|[\\/])\.docs-harness[\\/](inputs|tasks|reports)[\\/]/i;
-const NON_PLAN_ARTIFACT_NAME_RE = /(mockup|wireframe|prototype|visual[_-]?preview|ui[_-]?preview|walkthrough|screenshot)/i;
+const NON_PLAN_ARTIFACT_NAME_RE = /(mockup|wireframe|prototype|visual[_-]?preview|ui[_-]?preview|walkthrough|screenshot|review[_-]?spec)/i;
+const NON_CODE_DOC_EXT_RE = /\.(?:md|markdown|txt|html?|svg|png|jpe?g|webp|pdf)$/i;
+const NON_CODE_ARTIFACT_DIR_RE = /(^|[\\/])(?:\.docs-harness[\\/](?:inputs|tasks|reports|views|runtime)[\\/]|\.gemini[\\/]antigravity[\\/]brain[\\/]|brain[\\/][^\\/]+[\\/](?:scratch|\.system_generated|\.user_uploaded)[\\/]|\.(?:claude|codex|dsh)[\\/]|docs[\\/](?:knowledge|acceptance|adr|runtime-verification|plans[\\/]archive)[\\/]|docs[\\/].*\.(?:md|txt|rst|adoc)$)/i;
 const NON_PLAN_ARTIFACT_SUMMARY_RE = /(模拟图|效果图|设计图|原型图|视觉.{0,4}预览|交互原型|生图|mockup|wireframe|visual\s+preview)/i;
 const PATCH_FILE_RE = /^(?:\*\*\*\s+(?:Add|Update|Delete)\s+File:\s+|\*\*\*\s+Move\s+to:\s+|\+\+\+\s+(?:b\/)?)(.+?)\s*$/gm;
 const HARNESS_PLAN_CREATE_RE = /harness\.py["']?\s+plan\s+(?:create|amend)\b/i;
@@ -73,13 +75,46 @@ function parseToolArgs(raw) {
   }
 }
 
+function normalizePath(filePath) {
+  const raw = typeof filePath === "string" ? filePath.trim().replace(/^["'`]|["'`]$/g, "") : "";
+  if (!raw) return "";
+  let stripped = raw.toLowerCase().startsWith("file://") ? raw.slice(7) : raw;
+  if (/^\/[A-Za-z]:[\\/]/.test(stripped)) stripped = stripped.slice(1);
+  return stripped.split("#", 1)[0].split("?", 1)[0];
+}
+
 function isPlanPath(filePath) {
-  const norm = typeof filePath === "string" ? filePath.trim().replace(/^["'`]|["'`]$/g, "") : "";
+  const norm = normalizePath(filePath);
   return Boolean(norm && PLAN_PATH_RE.test(norm) && !EXCLUDED_PLAN_NAME_RE.test(norm) && !NON_CODE_DRAFT_RE.test(norm));
 }
 
-function isNonCodeDocPath(filePath) {
-  return Boolean(filePath && (NON_CODE_DRAFT_RE.test(filePath) || EXCLUDED_PLAN_NAME_RE.test(filePath)));
+function isOutsideWorkspace(normPath, sessionCwd) {
+  if (!sessionCwd || !normPath) return false;
+  const slashNorm = normPath.replace(/\\/g, "/");
+  const slashRoot = String(sessionCwd).trim().replace(/\\/g, "/");
+  if (!slashRoot || slashNorm.startsWith("//") || slashRoot.startsWith("//")) return false;
+  if (!path.isAbsolute(normPath) && !/^[A-Za-z]:[\\/]/.test(normPath)) return false;
+  try {
+    let candResolved = path.resolve(normPath);
+    let rootResolved = path.resolve(sessionCwd);
+    if (process.platform === "win32") {
+      candResolved = candResolved.toLowerCase();
+      rootResolved = rootResolved.toLowerCase();
+    }
+    const rel = path.relative(rootResolved, candResolved);
+    return Boolean(rel && (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)));
+  } catch {
+    return false;
+  }
+}
+
+function isNonCodeDocPath(filePath, sessionCwd = "") {
+  const norm = normalizePath(filePath);
+  if (!norm || isPlanPath(norm)) return false;
+  const base = norm.split(/[\\/]/).pop() || "";
+  if (EXCLUDED_PLAN_NAME_RE.test(norm) || NON_CODE_ARTIFACT_DIR_RE.test(norm)) return true;
+  if (NON_PLAN_ARTIFACT_NAME_RE.test(base) && NON_CODE_DOC_EXT_RE.test(base)) return true;
+  return isOutsideWorkspace(norm, sessionCwd);
 }
 
 function isNonPlanFeedbackArtifact(filePath, meta) {
@@ -88,7 +123,7 @@ function isNonPlanFeedbackArtifact(filePath, meta) {
   return Boolean((base && NON_PLAN_ARTIFACT_NAME_RE.test(base)) || (summary && NON_PLAN_ARTIFACT_SUMMARY_RE.test(summary)));
 }
 
-function classifyEditedPath(rawPath, summary, planPaths, meta = null) {
+function classifyEditedPath(rawPath, summary, planPaths, meta = null, sessionCwd = "") {
   const filePath = typeof rawPath === "string" ? rawPath.trim() : "";
   if (isPlanPath(filePath)) {
     summary.created_plan = true;
@@ -106,7 +141,7 @@ function classifyEditedPath(rawPath, summary, planPaths, meta = null) {
     }
     return;
   }
-  if (isNonCodeDocPath(filePath)) return;
+  if (isNonCodeDocPath(filePath, sessionCwd)) return;
   summary.edited_code = true;
 }
 
@@ -187,9 +222,9 @@ function recordShellCommand(cmd, summary, planPaths = null, result = null) {
   for (const seg of splitShellSegments(cmd)) recordShellSegment(seg, summary, planPaths);
 }
 
-function recordEditTool(toolName, args, summary, planPaths) {
+function recordEditTool(toolName, args, summary, planPaths, sessionCwd = "") {
   if (toolName === "apply_edits" && Array.isArray(args.edits)) {
-    for (const item of args.edits) classifyEditedPath(item?.path, summary, planPaths);
+    for (const item of args.edits) classifyEditedPath(item?.path, summary, planPaths, null, sessionCwd);
     return;
   }
   if (toolName === "apply_patch") {
@@ -198,11 +233,11 @@ function recordEditTool(toolName, args, summary, planPaths) {
       summary.edited_code = true;
       return;
     }
-    for (const p of paths) classifyEditedPath(p, summary, planPaths);
+    for (const p of paths) classifyEditedPath(p, summary, planPaths, null, sessionCwd);
     return;
   }
   const meta = parseToolArgs(args.ArtifactMetadata);
-  classifyEditedPath(args.path ?? args.Path ?? args.file_path ?? args.filePath, summary, planPaths, Object.keys(meta).length ? meta : null);
+  classifyEditedPath(args.path ?? args.Path ?? args.file_path ?? args.filePath, summary, planPaths, Object.keys(meta).length ? meta : null, sessionCwd);
 }
 
 function recordToolCall(toolName, rawArgs, summary, planPaths, toolResult = null, shellCommands = null, defaultCwd = "") {
@@ -223,12 +258,12 @@ function recordToolCall(toolName, rawArgs, summary, planPaths, toolResult = null
       summary.inspected_code = true;
       if (isPlanPath(p) && planPaths && !planPaths.read.includes(p)) planPaths.read.push(p);
     } else {
-      classifyEditedPath(p, summary, planPaths);
+      classifyEditedPath(p, summary, planPaths, null, defaultCwd);
     }
     return;
   }
   if (EDIT_TOOLS.has(toolName)) {
-    recordEditTool(toolName, args, summary, planPaths);
+    recordEditTool(toolName, args, summary, planPaths, defaultCwd);
     return;
   }
   if (READ_TOOLS.has(toolName)) {
@@ -257,6 +292,8 @@ function recordToolCall(toolName, rawArgs, summary, planPaths, toolResult = null
     }
   }
 }
+
+export { isNonCodeDocPath, isPlanPath };
 
 export function extractDshTurnPayload(agent, turn) {
   const events = Array.isArray(agent?.session?.events) ? agent.session.events : [];
