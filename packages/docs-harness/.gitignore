@@ -6,6 +6,7 @@ test_output.log
 .tmp-*
 /.playwright-mcp/
 /.docs-harness/runs/
+/.docs-harness/runtime/
 /.docs-harness/background/
 /.docs-harness/knowledge-jobs/
 /.docs-harness/task-inputs/
