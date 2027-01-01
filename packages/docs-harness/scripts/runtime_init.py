@@ -68,7 +68,7 @@ def _build_environment(mock: bool) -> dict[str, Any]:
     }
     if mock:
         env["mock_rationale"] = "<mock=true 时必填：说明为何使用 mock 而不是真实外部依赖（至少 20 字）>"
-        env["mock_limitations"] = "<mock=true 时必填：说明 mock 无法证明哪些真实行为或限制（至少 20 字）>"
+        env["mock_limitations"] = "<mock=true 时必填：说明哪些跨层接缝或外部边界未真实执行、mock 无法证明哪些行为（至少 20 字）>"
     return env
 
 
@@ -111,9 +111,13 @@ def _build_data(surface: str, risk: str) -> list[dict[str, Any]]:
     for group in required_data_for(surface, risk):
         scenario = group[0]
         choice_hint = f"（可选其一：{'/'.join(group)}）" if len(group) > 1 else ""
+        if scenario == "realistic" and surface != "install":
+            input_hint = f"<填写 {scenario} 场景测试输入：优先用生产方真实完整产物经实际边界传递，避免手写残缺字段{choice_hint}>"
+        else:
+            input_hint = f"<填写 {scenario} 场景测试输入{choice_hint}>"
         items.append({
             "scenario": scenario,
-            "input": f"<填写 {scenario} 场景测试输入{choice_hint}>",
+            "input": input_hint,
             "expected": f"<场景 {scenario} 预期输出（至少 8 字）>",
             "observed": f"<场景 {scenario} 实际输出或界面现象（至少 12 字，不可照抄 expected）>",
             "evidence_refs": ["evidence/run.log"],

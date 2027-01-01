@@ -287,7 +287,11 @@ def validate_selection(value: Any) -> dict[str, Any]:
         secondary_profiles=secondary,
         reason=reason,
     )
-    if value.get("contract_fingerprint") != expected["contract_fingerprint"]:
+    actual_contract_fp = plan_selection_contract_fingerprint(value)
+    if (
+        value.get("contract_fingerprint") != expected["contract_fingerprint"]
+        or actual_contract_fp != expected["contract_fingerprint"]
+    ):
         raise h.HarnessError(
             "方案选择与当前模板不一致",
             code="invalid_plan_selection",

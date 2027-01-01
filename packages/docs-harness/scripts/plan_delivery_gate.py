@@ -892,6 +892,21 @@ def _expand_managed_plan_companions(paths: list[Path]) -> list[Path]:
     return expanded
 
 
+def _expanded_plan_keys(paths: list[Path]) -> set[str]:
+    return {_pkey(_canon(p)) for p in _expand_managed_plan_companions(paths)}
+
+
+def _pending_matches_targets(record: dict[str, Any], target_paths: list[Path] | None) -> bool:
+    if not target_paths:
+        return True
+    raw_pending = record.get("paths") or []
+    if not raw_pending:
+        return True
+    pending_keys = _expanded_plan_keys([Path(raw) for raw in raw_pending])
+    target_keys = _expanded_plan_keys(target_paths)
+    return bool(target_keys) and target_keys.issubset(pending_keys)
+
+
 def record_pending_challenge(
     session_hash: str, turn_sig: str, paths: list[Path], *,
     event: str, store_path: Path | None = None, now: float | None = None,
@@ -905,7 +920,7 @@ def record_pending_challenge(
             canon_paths.append(c)
         if d:
             hashes[c] = d
-    store["pending"][f"{session_hash}|{turn_sig}"] = {
+    store["pending"][f"{session_hash}|{turn_sig}|{event}"] = {
         "session_hash": session_hash, "turn_sig": turn_sig, "paths": canon_paths,
         "challenged_hashes": hashes, "challenged_at": ts, "event": event,
     }
@@ -914,14 +929,29 @@ def record_pending_challenge(
 
 def consume_pending_challenge(
     session_hash: str, turn_sig: str = "", *, event: str = "",
+    target_paths: list[Path] | None = None,
     allow_session_fallback: bool = False, store_path: Path | None = None, now: float | None = None,
 ) -> dict[str, Any] | None:
     ts, spath = time.time() if now is None else now, store_path or default_attestation_path()
     store = _load_store(spath, ts)
-    pending, key = store["pending"], f"{session_hash}|{turn_sig}" if turn_sig else ""
-    matched = key if key and key in pending else ""
+    pending = store["pending"]
+    matched = ""
+    if turn_sig:
+        exact_keys = [f"{session_hash}|{turn_sig}|{event}"] if event else []
+        exact_keys.append(f"{session_hash}|{turn_sig}")
+        for key in exact_keys:
+            rec = pending.get(key)
+            if isinstance(rec, dict) and (not event or rec.get("event") == event) and _pending_matches_targets(rec, target_paths):
+                matched = key
+                break
     if not matched and (allow_session_fallback or not turn_sig) and session_hash:
-        cands = [(k, v) for k, v in pending.items() if v.get("session_hash") == session_hash and (not event or v.get("event") == event)]
+        cands = [
+            (k, v) for k, v in pending.items()
+            if isinstance(v, dict)
+            and v.get("session_hash") == session_hash
+            and (not event or v.get("event") == event)
+            and _pending_matches_targets(v, target_paths)
+        ]
         matched = max(cands, key=lambda kv: float(kv[1].get("challenged_at", 0)))[0] if cands else ""
     if not matched:
         return None
@@ -1034,10 +1064,18 @@ def resolve_candidate_plan_paths(
 def complete_pending_stop_attestation(
     session_hash: str, turn_sig: str, written_paths: list[Path], *, attestation_path: Path | None,
 ) -> None:
-    """只签发本轮真正待复核的方案文件及本轮实际写入的方案文件，不连带签发无关旧文件。"""
+    """只签发本轮真正待复核的方案文件及其同身份修订版本，不连带签发无关方案。"""
     pending = consume_pending_challenge(session_hash, turn_sig, event="Stop", allow_session_fallback=True, store_path=attestation_path)
     if pending:
-        targets = list(written_paths) + [Path(raw) for raw in (pending.get("paths") or []) if Path(raw) not in written_paths]
+        pending_paths = [Path(raw) for raw in (pending.get("paths") or [])]
+        if pending_paths:
+            pending_keys = _expanded_plan_keys(pending_paths)
+            targets = list(pending_paths)
+            for item in written_paths:
+                if _pkey(_canon(item)) in pending_keys and item not in targets:
+                    targets.append(item)
+        else:
+            targets = list(written_paths)
         if targets:
             attest_plan_paths(targets, session_hash=session_hash, via="stop_review", store_path=attestation_path)
 
@@ -1142,8 +1180,8 @@ def evaluate_pre_tool_use(
         pending = [Path(p) for p in ver["stale"] + ver["unverified"]]
         if not pending:
             return ({}, "verified_plan_artifact")
-        if consume_pending_challenge(shash, turn_sig, event="PreToolUse", store_path=attestation_path):
-            attest_plan_paths(resolved_paths, session_hash=shash, via="pre_tool_use_review", store_path=attestation_path)
+        if consume_pending_challenge(shash, turn_sig, event="PreToolUse", target_paths=pending, store_path=attestation_path):
+            attest_plan_paths(pending, session_hash=shash, via="pre_tool_use_review", store_path=attestation_path)
             return ({}, "plan_delivery_attested")
         record_pending_challenge(shash, turn_sig, pending, event="PreToolUse", store_path=attestation_path)
         return (_format_pre_tool_deny(dialect, plan_challenge_reason), "plan_delivery_stale_plan" if ver["stale"] else "plan_delivery_gate")

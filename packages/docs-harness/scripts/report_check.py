@@ -14,6 +14,7 @@ from asset_checks import preview_warnings
 from managed_assets import atomic_write_text
 
 REPORTS_DIR_RELATIVE = ".docs-harness/reports"
+REPORT_SKELETON_V2_MARKER = "<!-- docs-harness:report-skeleton/v2 -->"
 _TASK_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _GENERIC_WARNING_STEMS = frozenset({
     "readme", "index", "packet", "changelog", "agents", "claude",
@@ -29,6 +30,21 @@ FIELD_LABELS = {
     "layer": "验证层级（验收层）",
     "uncovered": "未覆盖项",
 }
+_MANAGED_SKELETON_PLACEHOLDERS: tuple[tuple[str, str], ...] = (
+    ("<填写本次改动的文件路径>", "改动路径"),
+    ("<填写实际执行的验证命令与退出码", "验证命令与退出码"),
+    ("<填写 focused_test / repository_full_test /", "验证层级"),
+    ("<无，或列出未覆盖范围与原因>", "未覆盖项"),
+    ("<全程后台无头验证，前台持续时长 0 秒", "前台/后台验证说明"),
+    ("<否/是，说明复用了哪些既有实现>", "重复逻辑自查"),
+    ("<无，或一句话说明每个新增抽象的职责>", "新增抽象职责自查"),
+    ("<说明真实生产产物经哪条边界喂回消费端", "测试接缝与真实载荷自查"),
+    ("<说明按哪条产品一致性规则横查了哪些伴生面", "产品伴生面联动自查"),
+)
+_LAYER_ENUM_RE = re.compile(
+    r"\b(?:focused_test|repository_full_test|local_runtime|package_or_install|real_device)\b"
+)
+_SECTION_HEADING_RE = re.compile(r"(?m)^##\s+(.+?)\s*$")
 _PATH = re.compile(r"`[^`\n]*[./\\][^`\n]*`|(?:^|\s)(?:[\w.-]+/)+[\w.-]+\.[A-Za-z0-9]+")
 _COMMAND = re.compile(
     r"(?m)(?:^|[\s`])(?:python[0-9]*(?:\.[0-9]+)*|pytest|npm|pnpm|yarn|cargo|go test|dotnet|gradle|mvn|make|bash|node|flutter|dart|git)\b"
@@ -54,19 +70,63 @@ def report_fields(text: str) -> dict[str, bool]:
     }
 
 
+def _latest_managed_segment(text: str) -> tuple[str, bool]:
+    idx = text.rfind(REPORT_SKELETON_V2_MARKER)
+    if idx < 0:
+        return text, False
+    return text[idx:], True
+
+
+def _section_body(text: str, heading_pattern: str) -> str | None:
+    matches = list(_SECTION_HEADING_RE.finditer(text))
+    for i, match in enumerate(matches):
+        if re.search(heading_pattern, match.group(1)):
+            start = match.end()
+            end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
+            return text[start:end].strip()
+    return None
+
+
+def _managed_placeholder_issues(segment: str) -> list[str]:
+    issues: list[str] = []
+    for needle, label in _MANAGED_SKELETON_PLACEHOLDERS:
+        if needle in segment and label not in issues:
+            issues.append(label)
+    layer_body = _section_body(segment, r"验证层级|验收层")
+    if layer_body is not None and "验证层级" not in issues:
+        cleaned = re.sub(r"^[-\s*`]+|[-\s*`]+$", "", layer_body)
+        if not cleaned or (not _LAYER_ENUM_RE.search(layer_body) and len(cleaned) < 4):
+            issues.append("验证层级")
+    uncovered_body = _section_body(segment, r"未覆盖")
+    if uncovered_body is not None and "未覆盖项" not in issues:
+        cleaned = re.sub(r"^[-\s*`]+|[-\s*`]+$", "", uncovered_body)
+        if not cleaned:
+            issues.append("未覆盖项")
+    return issues
+
+
 def check_report(path: Path) -> dict[str, Any]:
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise ValueError(str(exc)) from exc
-    found = report_fields(text)
+    segment, is_managed_v2 = _latest_managed_segment(text)
+    found = report_fields(segment)
     missing = [FIELD_LABELS[name] for name in REQUIRED_FIELDS if not found[name]]
-    return {
+    unfilled = _managed_placeholder_issues(segment) if is_managed_v2 else []
+    for label in unfilled:
+        tag = f"未替换受管骨架占位符（{label}）"
+        if tag not in missing:
+            missing.append(tag)
+    result: dict[str, Any] = {
         "status": "passed" if not missing else "failed",
         "checked": len(REQUIRED_FIELDS),
         "found": found,
         "missing": missing,
     }
+    if unfilled:
+        result["unfilled_placeholders"] = unfilled
+    return result
 
 
 def _git_status_lines(target: Path) -> list[str]:
@@ -137,6 +197,7 @@ def _render_report_skeleton(
         else ["- <无，或列出未覆盖范围与原因>"]
     )
     return "\n".join([
+        REPORT_SKELETON_V2_MARKER,
         f"# 收尾记录：{title_label}",
         "", "## 改动路径", "", *path_lines,
         "", "## 验证命令与退出码", "",
@@ -148,6 +209,8 @@ def _render_report_skeleton(
         "", "## 编码质量与复用自查", "",
         "- **是否引入重复逻辑及依据**：<否/是，说明复用了哪些既有实现>",
         "- **新增抽象各自的职责**：<无，或一句话说明每个新增抽象的职责>",
+        "- **测试接缝与真实载荷自查**：<说明真实生产产物经哪条边界喂回消费端与独立预期；无跨层契约变动写“不适用”>",
+        "- **产品伴生面联动自查**：<说明按哪条产品一致性规则横查了哪些伴生面及改/不改/待定结论；纯局部技术改动写“不适用”>",
         "",
     ])
 
@@ -316,6 +379,7 @@ _REPORT_EPILOG = "\n".join((
     "收尾记录约定路径：.docs-harness/reports/<YYYY-MM-DD>-<任务名>.md（同一任务多次收尾追加到同一文件）。",
     "推荐两步收尾：1) report init --task <任务名> [--packet <证据包>] 自动预填改动路径与证据包摘要；2) 补齐命令与退出码后跑 report closeout --path <报告> [--packet <证据包>] [--strict] 一键总检。",
     "5 项必填字段：改动路径、验证命令与退出码、验证层级（focused_test / repository_full_test / local_runtime / package_or_install / real_device）、未覆盖项。",
+    "受管 v2 骨架（report init 生成）禁止保留未替换的占位符，须如实填写测试接缝与产品伴生面联动自查。",
     "运行态任务另写证据包路径、runtime check 退出码与前台/后台验证说明（前台例外须注明显示内容与持续时长）。",
 ))
 

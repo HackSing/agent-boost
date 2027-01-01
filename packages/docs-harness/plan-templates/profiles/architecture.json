@@ -8,7 +8,7 @@
     {"id": "alternatives", "label": "候选方案", "required": true},
     {"id": "tradeoffs", "label": "真实取舍", "required": true},
     {"id": "decision", "label": "最终决策", "required": true},
-    {"id": "boundaries_interfaces", "label": "边界与接口", "required": true},
+    {"id": "boundaries_interfaces", "label": "边界与接口", "required": true, "guidance": "明确跨模块/跨进程转换层、契约归属与共享同一产品规则的伴生入口清单，规划至少一条穿真实边界的契约验证路径。"},
     {"id": "compatibility_migration", "label": "兼容与迁移", "required": true},
     {"id": "rollback_strategy", "label": "回滚或替代路径", "required": true},
     {"id": "architecture_acceptance", "label": "架构验收", "required": true},

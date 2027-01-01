@@ -6,7 +6,7 @@
   "fields": [
     {"id": "source_target", "label": "源与目标", "required": true},
     {"id": "versions_artifacts", "label": "版本与产物", "required": true},
-    {"id": "compatibility_rollout", "label": "兼容与灰度", "required": true},
+    {"id": "compatibility_rollout", "label": "兼容与灰度", "required": true, "guidance": "核查全新安装、旧版升级、历史数据迁移、默认配置补全与回滚五段全生命周期，确认无伴生入口漏改并用真实旧态做初态验证。"},
     {"id": "data_safety", "label": "数据安全", "required": true},
     {"id": "monitoring_stop", "label": "监控与停止条件", "required": true},
     {"id": "rollback", "label": "回滚", "required": true},

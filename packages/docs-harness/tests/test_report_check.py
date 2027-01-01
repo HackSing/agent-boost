@@ -250,6 +250,53 @@ class ReportCheckTest(HarnessTestBase):
         self.assertEqual(assets["related_warnings"], fake_warnings[:2])
         self.assertEqual(len(assets["warnings_preview"]), 4)
 
+    def test_managed_v2_skeleton_rejects_unfilled_placeholders_and_allows_generic_angles(self) -> None:
+        self._init_git_and_harness()
+        (self.project / "src").mkdir(exist_ok=True)
+        (self.project / "src/start.py").write_text("START = True\n", encoding="utf-8")
+        created = self.run_cli("report", "init", "--target", str(self.project), "--task", "half-filled")
+        report_file = self.project / created["report_ref"]
+        body = report_file.read_text(encoding="utf-8")
+        # 仅补齐命令与退出码，保留验证层级、未覆盖项与自查占位符，必须被拦截
+        half_filled = body.replace(
+            "<填写实际执行的验证命令与退出码，例如：执行命令 -> 退出码 N>",
+            "`pytest -q` -> 退出码 0",
+        )
+        report_file.write_text(half_filled, encoding="utf-8")
+        rejected = self.run_cli(
+            "report", "check", "--target", str(self.project), "--path", created["report_ref"], expected=1,
+        )
+        self.assertEqual(rejected["status"], "failed")
+        self.assertIn("验证层级", rejected.get("unfilled_placeholders", []))
+        self.assertIn("未覆盖项", rejected.get("unfilled_placeholders", []))
+
+        # 全部替换占位符且包含合法尖括号（HTML/泛型）后必须通过，且 report_fields 保持 5 项口径
+        completed = (
+            "<!-- docs-harness:report-skeleton/v2 -->\n"
+            "# 收尾记录：half-filled\n\n"
+            "## 改动路径\n- `src/start.py`\n\n"
+            "## 验证命令与退出码\n- `pytest -q` -> 退出码 0（渲染 `<div>OK</div>` 与 `Result<T>` 正常）\n\n"
+            "## 验证层级\n- focused_test\n\n"
+            "## 未覆盖项\n- 无\n\n"
+            "## 编码质量与复用自查\n"
+            "- **是否引入重复逻辑及依据**：否，复用既有校验模块\n"
+            "- **新增抽象各自的职责**：无\n"
+        )
+        report_file.write_text(completed, encoding="utf-8")
+        passed = self.run_cli(
+            "report", "check", "--target", str(self.project), "--path", created["report_ref"],
+        )
+        self.assertEqual(passed["status"], "passed", passed)
+        self.assertEqual(set(passed["found"].keys()), {"path", "command", "exit", "layer", "uncovered"})
+
+        # 同一报告追加未填完整的新段时，旧段不能替新段通过
+        appended = completed + "\n" + body
+        report_file.write_text(appended, encoding="utf-8")
+        appended_fail = self.run_cli(
+            "report", "check", "--target", str(self.project), "--path", created["report_ref"], expected=1,
+        )
+        self.assertEqual(appended_fail["status"], "failed")
+
 
 if __name__ == "__main__":
     unittest.main()

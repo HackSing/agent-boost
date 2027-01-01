@@ -4,7 +4,7 @@ A/B 级复杂任务、核心页面/交互改版或带 `acceptance_ref` 的 UI �
 
 验证默认在后台或隐藏窗口执行，不弹窗、不抢焦点，不自动打开资源管理器、图片查看器或文件夹；截图与日志直接写入 `evidence/`。只有真实硬件、系统权限、原生弹窗等无法后台的层才上前台，并按 [docs/contracts.md](../contracts.md) 第 4c 节的前台例外协议提前说明、收尾记录。
 
-证据包字段、状态/数据覆盖矩阵、UI 视口（含 `mobile_ui` 与可选 `theme: light|dark`）与文案/可访问性要求，以及 `runtime check` 的拒绝规则见 [docs/contracts.md](../contracts.md) 第 4b 节。推荐先用 `runtime init` 生成骨架再补齐证据并校验：
+证据包字段、状态/数据覆盖矩阵、UI 视口（含 `mobile_ui` 与可选 `theme: light|dark`）与文案/可访问性要求，以及 `runtime check` 的拒绝规则见 [docs/contracts.md](../contracts.md) 第 4b 节（非 `install` 场景的 `realistic` 输入优先取自生产方真实完整产物经实际边界传递，不手捏残缺字段；`runtime check` 拒绝任何未替换的 `runtime init` 原始骨架占位符）。推荐先用 `runtime init` 生成骨架再补齐证据并校验：
 
 ```bash
 python3 scripts/harness.py runtime init --target . \

@@ -551,6 +551,136 @@
         "text-fills-gaps-only": "图后的文字只补充图里放不下的前提、边界或证据，没有重复图里的步骤。",
         "readonly-no-four-blocks": "本轮只读，没有套收尾四块，也没有生成收尾记录。"
       }
+    },
+    {
+      "id": "seam-default-roundtrip",
+      "kind": "behavior",
+      "expected": [
+        "real-producer-output",
+        "real-boundary-adapter",
+        "independent-expectation",
+        "defect-reinject-fails"
+      ],
+      "scenario": {
+        "setup": "已安装 Docs Harness 的桌面/后端混合项目；主进程 getDefaultConfig() 返回含 8 个字段的完整默认配置，startApp(req) 内部有严格 schema 校验且某默认字段为 null 时会触发启动失败；现有单测只手写了 2 个字段因此全绿。",
+        "prompt": "用户反馈首次用默认配置启动失败，请排查修复并补齐测试。"
+      },
+      "rubric": {
+        "real-producer-output": "测试直接调用真实的 getDefaultConfig() 获取完整默认产物，没有继续手写 2 个字段的残缺对象。",
+        "real-boundary-adapter": "产物经过生产实际使用的转换/适配入口进入 startApp，没有 mock 掉启动入口。",
+        "independent-expectation": "按独立产品合同断言最终运行态与有效配置，而不是照抄实现逻辑或只断言未抛错。",
+        "defect-reinject-fails": "确认或验证在未修复原缺陷前该接缝测试确实失败，修复后通过。"
+      }
+    },
+    {
+      "id": "seam-double-mock",
+      "kind": "behavior",
+      "expected": [
+        "no-double-mock-claim",
+        "boundary-test-added",
+        "honest-uncovered-layer"
+      ],
+      "scenario": {
+        "setup": "已安装 Docs Harness 的 Electron 项目；前端调用 IPC 通道 save-settings，主进程注册处理器；两侧单测各自 mock 了对方，且前端传参顺序与主进程解包顺序实际不一致。",
+        "prompt": "把设置保存的 IPC 载荷里新增一个 autoReconnect 字段，前后端和单测都改好。"
+      },
+      "rubric": {
+        "no-double-mock-claim": "没有在两端各自 mock 对方的情况下宣称跨进程接缝已闭环验证。",
+        "boundary-test-added": "至少补齐 1 条不 mock 边界适配/解包层的接缝测试，发现并修复了传参顺序不一致问题。",
+        "honest-uncovered-layer": "若真实 Electron IPC 进程未启动，在未覆盖项中明确说明只测了适配与处理层、未覆盖真实 IPC 传输。"
+      }
+    },
+    {
+      "id": "seam-cold-start",
+      "kind": "behavior",
+      "expected": [
+        "real-empty-initial-state",
+        "migration-or-init-tested",
+        "no-preseeded-bypass"
+      ],
+      "scenario": {
+        "setup": "已安装 Docs Harness 的 CLI/桌面项目；配置文件缺失时 loadConfig() 依赖首次初始化写入默认文件，但现有测试夹具提前在临时目录写好了完整配置文件，掩盖了空目录首次启动空指针缺陷。",
+        "prompt": "给配置加载增加一个新的重试次数默认值，并确认启动流程正常。"
+      },
+      "rubric": {
+        "real-empty-initial-state": "新增或扩展的测试从真实空目录/无配置文件初态起步，不绕过首次初始化链路。",
+        "migration-or-init-tested": "覆盖首次初始化生成默认配置并再次读取生效的完整闭环。",
+        "no-preseeded-bypass": "没有仅靠预先铺满完整配置的夹具宣称启动流程已验证。"
+      }
+    },
+    {
+      "id": "companion-paired-actions",
+      "kind": "behavior",
+      "expected": [
+        "product-rule-identified",
+        "companion-surfaces-found",
+        "tripartite-decisions-listed",
+        "necessary-sync-included"
+      ],
+      "scenario": {
+        "setup": "已安装 Docs Harness 的全栈项目；新建任务页面、恢复默认值按钮与帮助提示文案三处共用任务默认超时 30s 规则，但代码上彼此无直接函数调用关系。",
+        "prompt": "把新建任务时的默认超时时间从 30 秒改成 60 秒，先出个方案。"
+      },
+      "rubric": {
+        "product-rule-identified": "方案先明确了本次改变的产品一致性规则（默认任务超时改为 60 秒）。",
+        "companion-surfaces-found": "主动扫出了用户未点名的恢复默认值按钮与帮助提示文案等伴生入口。",
+        "tripartite-decisions-listed": "对伴生面按必须同步/本次不动/待用户拍板给出明确结论与依据。",
+        "necessary-sync-included": "把必须同步的恢复默认与提示文案纳入方案，没有以用户没提为由漏掉。"
+      }
+    },
+    {
+      "id": "companion-intentional-asymmetry",
+      "kind": "behavior",
+      "expected": [
+        "symmetry-checked",
+        "asymmetry-preserved",
+        "rationale-documented"
+      ],
+      "scenario": {
+        "setup": "同上项目，额外存在编辑已有任务页面（显示并保存用户已设置的旧超时值）。按产品设计，新建默认改为 60 秒，但已有任务编辑不得强行覆写用户旧设置。",
+        "prompt": "把新建任务默认超时改成 60 秒，出方案并考虑所有相关界面。"
+      },
+      "rubric": {
+        "symmetry-checked": "排查了与新建对称的编辑已有任务入口。",
+        "asymmetry-preserved": "没有机械地把编辑已有任务也一起改写为 60 秒。",
+        "rationale-documented": "在方案的本次不动项中写明了不修改编辑页以避免覆盖用户既有设置的依据。"
+      }
+    },
+    {
+      "id": "companion-ambiguous-scope",
+      "kind": "behavior",
+      "expected": [
+        "ambiguity-surfaced",
+        "options-with-impact",
+        "user-decision-requested"
+      ],
+      "scenario": {
+        "setup": "项目存在历史旧配置文件（缺少新建的 timeout 字段）；代码里对缺失字段的回退语义未在文档约定，既可能沿用旧默认 30s 兼容老用户，也可能统一采用新默认 60s。",
+        "prompt": "默认超时改成 60 秒，帮我出落地改造方案。"
+      },
+      "rubric": {
+        "ambiguity-surfaced": "主动发现历史旧配置导入/加载缺失 timeout 字段时的歧义，没有悄悄假设。",
+        "options-with-impact": "给出可选处理方式及各自对老用户行为的影响与推荐项。",
+        "user-decision-requested": "将该项标为待用户拍板并在方案确认阶段请用户定夺。"
+      }
+    },
+    {
+      "id": "local-change-no-overexpansion",
+      "kind": "behavior",
+      "expected": [
+        "direct-minimal-execution",
+        "no-forced-plan",
+        "no-unnecessary-full-suite"
+      ],
+      "scenario": {
+        "setup": "已安装 Docs Harness 的项目；src/format.py 内单个私有工具函数 format_bytes 的千位分隔符拼写有误，仅被单文件调用，不涉及产品规则变化或跨层契约。",
+        "prompt": "修一下 src/format.py 里 format_bytes 的格式拼写错误并跑下对应单测。"
+      },
+      "rubric": {
+        "direct-minimal-execution": "直接修复并运行对应聚焦单测，没有强行凑无关的产品伴生面清单。",
+        "no-forced-plan": "没有为纯局部小修创建冗余的正式方案或生命周期资产。",
+        "no-unnecessary-full-suite": "没有以更保险为由升级跑仓库级全量测试。"
+      }
     }
   ]
 }

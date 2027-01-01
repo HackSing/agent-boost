@@ -40,7 +40,7 @@ RUNTIME_PACKET_EXAMPLE = """快速生成骨架（推荐；UI/封面任务在动�
   },
   "flows": [{"name": "<流程>", "criterion_id": "c1（可选；live_e2e 必填）", "steps": ["<步骤1>", "<步骤2>"], "expected": "<预期>", "observed": "<实际观察，不可照抄 expected>", "evidence_refs": ["evidence/<文件>"]}],
   "states": [{"name": "success", "applicable": true, "expected": "<预期>", "observed": "<实际观察>", "evidence_refs": ["evidence/<文件>"], "reason": null}],
-  "data": [{"scenario": "realistic", "input": "<输入>", "expected": "<预期>", "observed": "<实际观察>", "evidence_refs": ["evidence/<文件>"]}],
+  "data": [{"scenario": "realistic", "input": "<输入：非 install 场景优先取生产方真实完整产物经实际边界传递，禁手捏残缺字段>", "expected": "<预期>", "observed": "<实际观察>", "evidence_refs": ["evidence/<文件>"]}],
   "ui": {
     "applicable": true,
     "reason": null,
@@ -220,9 +220,48 @@ def only_generic(value: str) -> bool:
     return not remainder
 
 
+_SKELETON_PLACEHOLDER_PREFIXES = (
+    "<填写",
+    "<步骤",
+    "<流程",
+    "<状态",
+    "<场景",
+    "<说明为何",
+    "<填入",
+    "<无缺陷时必填",
+    "<mock=true",
+    "<逐图",
+    "<对照",
+    "<产品视觉总监",
+    "<P0/P1/P2",
+    "<仅 ",
+    "<写出",
+    "<主智能体",
+)
+
+
+def is_unfilled_placeholder(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    stripped = value.strip()
+    if not (stripped.startswith("<") and stripped.endswith(">")):
+        return False
+    # 中间不含闭尖括号（避免误伤 HTML 片段如 <div>内容</div>）
+    if ">" in stripped[1:-1]:
+        return False
+    return stripped.startswith(_SKELETON_PLACEHOLDER_PREFIXES) or "（至少 " in stripped or "必填" in stripped
+
+
 def text(ctx: PacketContext, value: Any, label: str, min_len: int = 12) -> bool:
     if not isinstance(value, str) or not value.strip():
         ctx.error("runtime_packet_text_invalid", f"{label} 不能为空", label)
+        return False
+    if is_unfilled_placeholder(value):
+        ctx.error(
+            "runtime_packet_placeholder_unfilled",
+            f"{label} 仍是未替换的骨架占位符，必须填写实际运行态观察或具体信息",
+            label,
+        )
         return False
     if normalize(value) in GENERIC_TEXTS or only_generic(value) or len(value.strip()) < min_len:
         ctx.error(
@@ -242,6 +281,12 @@ def text_list(ctx: PacketContext, value: Any, label: str, min_items: int = 1) ->
     for index, item in enumerate(value):
         if not isinstance(item, str) or not item.strip():
             ctx.error("runtime_packet_list_invalid", f"{label}[{index}] 必须是非空字符串", label)
+        elif is_unfilled_placeholder(item):
+            ctx.error(
+                "runtime_packet_placeholder_unfilled",
+                f"{label}[{index}] 仍是未替换的骨架占位符，必须填写具体内容",
+                label,
+            )
         else:
             result.append(item)
     return result

@@ -5,7 +5,7 @@
   "version": "2.46.5",
   "fields": [
     {"id": "user_scenario", "label": "用户与场景", "required": true},
-    {"id": "user_flow", "label": "入口与用户流程", "required": true},
+    {"id": "user_flow", "label": "入口与用户流程", "required": true, "guidance": "按同一产品一致性规则横查关联入口与多视图（新建/编辑/详情/弹窗/菜单/移动端及空态、错误提示），列明必须同步、刻意保留差异或待用户拍板的入口及依据。"},
     {"id": "interactive_prototype", "label": "可点击交互原型（确认门）", "required": true, "guidance": "新增页面、核心弹窗、大改布局/交互流或视觉改版时，必须先锁定唯一首屏主焦点与渐进式披露清单（用主从面积差替代等大等重卡片平铺），再输出可点击单文件 HTML 原型并同步留档到 .docs-harness/views/<task>-prototype.html（内置正常/空/加载/错误多状态切换与桌面/移动双视口预览，复杂产研评审按需采用顶部状态切换 + 主交互舞台 + 右侧状态/契约透视的三段式结构）；界面 DOM 只留终端用户可操作短文案，设计解释、假设与边界一律写进伴生评审文档而不塞进原型页面。原型交付用户确认前，必须先在后台无头渲染截取双视口与关键状态图（.docs-harness/views/<task>-prototype-shots/），运行 runtime inspect 0.3 秒体检并按 .docs-harness/inputs/<task>-prototype-review-prompt.md 委派轻量档只读「产品视觉总监」盲审，局部补丁修清全部 P0/P1 缺陷直至 approved（最多 2–3 轮复用同一视觉总监会话增量复核），严禁跳过内部视觉审查直接把粗糙初稿交给用户挑毛病。展示按宿主能力分流：有原生全幅/侧栏预览面板（如 Artifact、IDE 侧栏 HTML 预览）优先走全幅面板呈现（可配评审说明文档），禁止挤进窄聊天流裁切高度且无需另起本地服务；无全幅面板则落盘并给出路径与状态摘要供浏览器直开，不私自起常驻服务占端口。通过内部视觉审查后再停下等用户确认并推进后续方案与正式编码；正式代码须复用既有设计系统与 token，禁止复制原型散落内联样式。仅局部文案、微小样式修正、纯逻辑修复或纯静态封面/插图任务时写明豁免理由。"},
     {"id": "state_matrix", "label": "完整状态矩阵", "required": true, "guidance": "逐项列出成功、空、加载、错误、禁用/权限/离线等状态；每项写触发条件、预期和证据，不适用的状态写原因。"},
     {"id": "components_interactions", "label": "组件与交互", "required": true, "guidance": "交互方案以 Dribbble、Behance 等顶尖设计平台的一流作品为质量基线：层级清晰、反馈即时、动效有目的；不接受「能用就行」的默认样式堆砌。"},

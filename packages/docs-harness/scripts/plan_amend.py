@@ -16,6 +16,21 @@ from plan_governance import (
 )
 
 
+_BOOLEAN_PLAN_FIELDS = frozenset({"acceptance_required"})
+_PLACEHOLDER_PLAN_VALUES = frozenset({
+    "tbd", "tba", "todo", "n/a", "na", "none", "null", "...", "…",
+    "待定", "待补充", "待填写", "待完善", "占位", "占位符",
+})
+
+
+def _is_placeholder_plan_text(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in _PLACEHOLDER_PLAN_VALUES
+    if isinstance(value, list) and value and all(isinstance(item, str) for item in value):
+        return all(item.strip().lower() in _PLACEHOLDER_PLAN_VALUES for item in value)
+    return False
+
+
 def collect_plan_content_errors(selection, content):
     controller = _harness_controller()
     errors = []
@@ -33,6 +48,18 @@ def collect_plan_content_errors(selection, content):
     if missing:
         errors.append(controller.HarnessError(
             "方案缺少必填字段：" + ", ".join(missing), code="invalid_plan_content"
+        ))
+    invalid_required = sorted(
+        field for field in required
+        if field not in missing and (
+            (field not in _BOOLEAN_PLAN_FIELDS and isinstance(content.get(field), bool))
+            or _is_placeholder_plan_text(content.get(field))
+        )
+    )
+    if invalid_required:
+        errors.append(controller.HarnessError(
+            "方案必填字段不能使用布尔假值或空壳占位词（如 TBD/待定）：" + ", ".join(invalid_required),
+            code="invalid_plan_content",
         ))
     try:
         controller.plan_title_and_symbols(content)

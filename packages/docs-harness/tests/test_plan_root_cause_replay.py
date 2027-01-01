@@ -150,7 +150,7 @@ class StopHookReplayAndDiagnosticsTest(unittest.TestCase):
                 first = evaluate_stop(payload, guard_cache_path=guard, diag_log_path=diag, attestation_path=self.attest)
                 if should_hit:
                     self.assertEqual(first.get("decision"), "continue")
-                    self.assertIn("治本", first.get("reason", ""))
+                    self.assertIn("[Docs Harness 补查]", first.get("reason", ""))
                     second = evaluate_stop(payload, guard_cache_path=guard, diag_log_path=diag, attestation_path=self.attest)
                     self.assertEqual(second, {})
                     records = [json.loads(ln) for ln in diag.read_text(encoding="utf-8").splitlines() if ln.strip()]
@@ -168,26 +168,24 @@ class StopHookReplayAndDiagnosticsTest(unittest.TestCase):
         prefix = "[Docs Harness 补查]"
         self.assertTrue(PLAN_CHALLENGE_REASON.startswith(prefix))
         body = PLAN_CHALLENGE_REASON[len(prefix):]
-        self.assertGreaterEqual(len(body), 200)
-        self.assertLessEqual(len(body), 260)
+        self.assertGreaterEqual(len(body), 180)
+        self.assertLessEqual(len(body), 280)
         for token in (
-            "请对当前方案做 1 轮系统性全链路治本核查：",
-            "① 查清根因与真源",
-            "状态归属",
-            "直接读一手源码核实",
-            "② 顺着调用链查全",
-            "区分实际执行到的调用和无关定义",
-            "同类入口、上下游路径及调用方",
+            "请只做 1 轮方案复核，按适用条件核查：",
+            "① 修复缺陷时",
+            "根因与状态归属",
             "同链路隐藏缺陷",
-            "分级",
-            "哪些一并修复、哪些排除及理由",
-            "③ 在根因层做最小修复",
-            "局部特判、假状态和临时兜底",
-            "当前问题与同类场景如何验证",
-            "④ 如实收口并守边界",
-            "已核实无误直接维持方案收口",
+            "直接读一手源码核实",
+            "② 改变产品行为时",
+            "产品一致性规则",
+            "配对操作、多入口、数据生命周期与反馈",
+            "必同步、暂不动或待定及依据",
+            "③ 跨层契约变化时",
+            "真实完整产物经实际边界进入消费端",
+            "不以双边互 Mock 充数",
+            "④ 如实收口守边界",
             "未验证项标“待测”并给最小实验",
-            "若原任务只要方案，不要改代码",
+            "只要方案时不要改代码",
         ):
             self.assertIn(token, PLAN_CHALLENGE_REASON)
 

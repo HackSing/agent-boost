@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -81,6 +82,8 @@ trigger: always_on
 - 区分实证、推测、待测与候选改进。无法解释全部现象就保留缺口，给最小判别实验，不虚报指标。
   优先复用已存在的能力，未证明必要不加层或额外模型调用。只修共因，验证原例和同类。
 - 排查跨模块、跨端桥接、状态机或队列链路缺陷并给出方案时，顺着“入口判定 → 上下文/历史拼装 → 队列与并发锁 → 状态复位”顺带检查整条链路是否存在其他独立隐藏缺陷（重点关注上下文漏传、并发抢锁、状态残留与分支优先级冲突）；查实后按严重度分级汇报，交由用户决定是否顺手一并修复，不擅自扩大修改范围。
+- 涉及产品行为变化或需求方案时，先明确本次改变了哪一条产品一致性规则，再横向扫查共享该规则的伴生面（配对操作、多入口/视图、数据全生命周期、配套文案与状态反馈），逐项列明「必须同步（含验证）/ 本次不动（含不冲突依据）/ 待用户拍板（含影响）」；必要产品联动属于完整交付，不算擅自扩改，独立重构与顺手优化才需另问。
+- 编写或验收跨层/配置/契约测试时，遵守四准则：真实来源（取生产方完整产物，不手捏残缺字段）、真实边界（经过线上实际转换/适配/消费入口）、独立预期（按产品合同断言最终结果，重注原缺陷时测试必失败）、诚实分层（启动/迁移覆盖真实初态，禁以双边互 Mock 宣称闭环，未测边界写入未覆盖项）。
 - 先列出接口、实现与测试依赖，独立读取可并行。没有阅读路由时，已知范围直接读，
   预算内的短文件（≤300 行）一次读完，陌生长文件先用可用的 quick_outline 或原生符号搜索定位再分段读。
 - 大范围搜索先列文件或计数，再限定路径和结果量取正文。批量检查只合并独立任务，
@@ -194,6 +197,32 @@ RETIRED_ANTIGRAVITY_MANAGED_RULES: tuple[tuple[str, str], ...] = (
     ("docs-harness-plain-language.md", "<!-- docs-harness:managed-host-rule:plain-language -->"),
 )
 
+# 已知历史受管规则的 LF 归一化 SHA-256 指纹：仅当磁盘内容精确匹配历史受管版本时才自动升级，
+# 哪怕保留了受管标记但经用户微调过的内容一律保留不覆盖。
+KNOWN_MANAGED_RULE_SHA256: dict[str, frozenset[str]] = {
+    "docs-harness-antigravity-subagents.md": frozenset({
+        "d53795a3602a2ddaa7daad78b9f7d87855ac9ecebf0348aed3e8171d31c2fe52",
+        "f1ab652a3d8bc966476b8480a227667b9f1ff3e13bec88808b151c3aaa432ef3",
+    }),
+    "docs-harness-output-rules.md": frozenset({
+        "261c33cf72752f96e75f02dc253a98d9a4c0fba77dbb4b3fe4c459e02880ab73",
+        "4b5a698e49c440bf0788878b9316bdd97efa8ae89d06da9419cd06ae2ca07cf6",
+    }),
+    "docs-harness-workflow.md": frozenset({
+        "8fd66b3f982999032c79c199c2ce7bb1ef7946489c1697ed109e91e8261d9be0",
+        "87decb5c5155a871e8ca48079d2b57239c2f35be9e60a6b99ab0851bb10c2c2f",
+        "7d8095ff181ab99d7e9d5a743ca26c1273cc3668f0374c1c208d497cd398976b",
+    }),
+    "docs-harness-windows-gui-launch.md": frozenset({
+        "c1d3ab27083aa2c317a7461808bda6f6130e81b52a467bf947bea2787f78ecf1",
+    }),
+}
+
+
+def _normalized_sha256(raw: bytes) -> str:
+    normalized = raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    return hashlib.sha256(normalized).hexdigest()
+
 
 def antigravity_rules_dir(home: Path) -> Path:
     return home.joinpath(*ANTIGRAVITY_RULES_RELATIVE)
@@ -238,9 +267,17 @@ def install_host_rules(
         dest = rules_dir / rule.filename
         paths.append(str(dest))
         expected = rule.content.encode("utf-8")
+        expected_fp = _normalized_sha256(expected)
         if dest.is_symlink() or dest.exists():
-            if not dest.is_symlink() and dest.is_file() and dest.read_bytes() == expected:
-                continue
+            if not dest.is_symlink() and dest.is_file():
+                current_bytes = dest.read_bytes()
+                current_fp = _normalized_sha256(current_bytes)
+                if current_fp == expected_fp:
+                    continue
+                if current_fp in KNOWN_MANAGED_RULE_SHA256.get(rule.filename, frozenset()):
+                    atomic_write_text(dest, rule.content)
+                    changed.append(str(dest))
+                    continue
             if notes is not None:
                 notes.append(f"保留已有自定义规则或非普通文件，未写入 {dest}。")
             continue

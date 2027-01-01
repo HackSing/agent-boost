@@ -221,12 +221,52 @@ class HostHooksConfigTest(unittest.TestCase):
         text = rule.read_text(encoding="utf-8")
         self.assertIn("≤300", text)
         self.assertIn("原生", text)
+        self.assertIn("产品一致性规则", text)
+        self.assertIn("禁以双边互 Mock 宣称闭环", text)
         self.assertNotIn("agy-fast", text)
         edited = text + "# custom\n"
         rule.write_text(edited, encoding="utf-8")
         result = install_host_hook("antigravity", ROOT, home_dir=self.home, environ={})
         self.assertIn(str(rule), " ".join(result["notes"]))
         self.assertEqual(rule.read_text(encoding="utf-8"), edited)
+
+    def test_known_historical_managed_rule_auto_upgrades_without_clobbering_custom(self) -> None:
+        rules_dir = antigravity_rules_dir(self.home)
+        rules_dir.mkdir(parents=True)
+        wf_rule = rules_dir / "docs-harness-workflow.md"
+        # 模拟 2.46.5 旧版受管规则（带 CRLF 换行）
+        legacy_workflow = (
+            "---\r\ntrigger: always_on\r\n---\r\n\r\n"
+            "<!-- docs-harness:managed-host-rule:workflow -->\r\n"
+            "# Docs Harness 工作流\r\n\r\n"
+            "- 只用当前会话实际提供且获准的工具。已有加速器路由时沿用其工具选择，不重复执行。\r\n"
+            "  无对应工具时使用原生搜索、读取、编辑和命令，无须安装插件。\r\n"
+            "- 沿用项目或工具已有的调查步骤，不重复跑。无指引时，简单故障直接验证，复杂故障复用索引和已读证据，\r\n"
+            "  从真实入口核实分支、边界和消费者，区分可达调用和候选定义。跟踪同一输入的不变量，找首次偏差，\r\n"
+            "  用成本最低且预期不同的观察区分竞争解释。证据充分即停。\r\n"
+            "- 区分实证、推测、待测与候选改进。无法解释全部现象就保留缺口，给最小判别实验，不虚报指标。\r\n"
+            "  优先复用已存在的能力，未证明必要不加层或额外模型调用。只修共因，验证原例和同类。\r\n"
+            "- 排查跨模块、跨端桥接、状态机或队列链路缺陷并给出方案时，顺着“入口判定 → 上下文/历史拼装 → 队列与并发锁 → 状态复位”"
+            "顺带检查整条链路是否存在其他独立隐藏缺陷（重点关注上下文漏传、并发抢锁、状态残留与分支优先级冲突）；"
+            "查实后按严重度分级汇报，交由用户决定是否顺手一并修复，不擅自扩大修改范围。\r\n"
+            "- 先列出接口、实现与测试依赖，独立读取可并行。没有阅读路由时，已知范围直接读，\r\n"
+            "  预算内的短文件（≤300 行）一次读完，陌生长文件先用可用的 quick_outline 或原生符号搜索定位再分段读。\r\n"
+            "- 大范围搜索先列文件或计数，再限定路径和结果量取正文。批量检查只合并独立任务，\r\n"
+            "  默认保留简明结果，共用 SDK 或构建锁的命令串行执行。\r\n"
+            "- 编辑成功后再启动依赖该改动的验证，或使用有顺序保证的内联验证。相同用例连续失败两次先追踪完整调用链。\r\n"
+            "- 跨模块、高风险或需确认后开工的正式落地方案，必须先落盘方案文件（如 `docs/plans/<任务>.md` 或带反馈标记的方案文档）"
+            "再交付确认，由确定性治本门禁把关，不在聊天正文裸写长方案。\r\n"
+            "- 阶段切换时按上下文余量决定是否压缩，复用已有审查证据。按宿主收尾规则汇总改动，避免重复检查。\r\n"
+        )
+        wf_rule.write_bytes(legacy_workflow.encode("utf-8"))
+        upgraded = install_host_hook("antigravity", ROOT, home_dir=self.home, environ={})
+        self.assertIn(str(wf_rule), upgraded["changed"])
+        new_text = wf_rule.read_text(encoding="utf-8")
+        self.assertIn("产品一致性规则", new_text)
+        self.assertIn("禁以双边互 Mock 宣称闭环", new_text)
+        # 再次执行必须完全幂等
+        again = install_host_hook("antigravity", ROOT, home_dir=self.home, environ={})
+        self.assertEqual(again["changed"], [])
 
     def test_antigravity_rules_platform_filter_preserves_user_rules_and_idempotent(self) -> None:
         rules_dir = antigravity_rules_dir(self.home)
@@ -592,8 +632,8 @@ class UnifiedStopHookRuntimeTest(unittest.TestCase):
         ):
             first = _run_artifact(tag, path_val, summary, prompt, "已完成方案文档，请审阅。")
             self.assertEqual(first.get("decision"), "continue", tag)
-            self.assertIn("系统性全链路治本核查", first.get("reason", ""), tag)
-            self.assertIn("① 查清根因与真源", first.get("reason", ""), tag)
+            self.assertIn("[Docs Harness 补查]", first.get("reason", ""), tag)
+            self.assertIn("① 修复缺陷时：查清根因与状态归属", first.get("reason", ""), tag)
             self.assertEqual(_run_artifact(tag, path_val, summary, prompt, "已完成方案文档，请审阅。"), {}, tag)
 
 

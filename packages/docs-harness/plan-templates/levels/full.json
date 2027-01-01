@@ -37,7 +37,8 @@
     {
       "id": "execution_scope",
       "label": "执行范围",
-      "required": true
+      "required": true,
+      "guidance": "列全本次改动范围，并基于改变的产品一致性规则横查伴生面（配对操作、多入口/视图、数据全生命周期、配套反馈文案），逐项标明：必同步（含验证）/ 本次不动（含不冲突依据）/ 待用户拍板（含影响）；无伴生面时说明已查范围与结论。"
     },
     {
       "id": "implementation",
@@ -71,7 +72,8 @@
     {
       "id": "acceptance_plan",
       "label": "验收方案",
-      "required": true
+      "required": true,
+      "guidance": "明确正向、负向与回归验证；跨层契约变动须列出至少 1 条生产方真实完整产物经实际边界进入消费端的回喂测试及独立产品预期（启动/迁移覆盖真实初态），禁以双边互 Mock 宣称闭环，未测边界诚实登记。"
     },
     {
       "id": "verification_scope",

@@ -11,7 +11,7 @@
       "id": "scope",
       "label": "范围",
       "required": true,
-      "guidance": "列全本次新增/修改的文件路径、目标函数或符号，以及受影响的下游调用方/消费链文件；不要只复述 2-4 个 key_symbols。"
+      "guidance": "列全本次新增/修改的文件路径、目标函数或符号、受影响的下游调用方/消费链文件；改变产品行为时按同一产品一致性规则横查配对操作、多入口、数据生命周期与反馈，标明必同步/暂不动/待定及依据；不要只复述 2-4 个 key_symbols。"
     },
     {
       "id": "steps",
@@ -29,7 +29,7 @@
       "id": "acceptance",
       "label": "验收方案",
       "required": true,
-      "guidance": "给出可直接执行的验证命令（如聚焦单测路径）与目标验证层级（focused_test / local_runtime / package_or_install 等，及是否需要 runtime check 证据包），不写笼统的“跑单测”。"
+      "guidance": "给出可直接执行的验证命令（如聚焦单测路径）与目标验证层级（focused_test / local_runtime / package_or_install 等，及是否需要 runtime check 证据包）；跨层契约变动须包含生产方真实完整产物经实际边界进入消费端的回喂测试及独立预期，禁以双边互 Mock 充数，不写笼统的“跑单测”。"
     }
   ]
 }
